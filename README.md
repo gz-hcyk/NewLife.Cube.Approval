@@ -2,7 +2,7 @@
 
 > 给任意 NewLife.Cube WebApi 宿主用的通用审批扩展。引用包并注册，即可得到审批菜单、实体、办理接口和设计接口。用户、角色、权限、部门和审计仍用魔方，不另建账号体系。
 
-第 0 轮到第 11 轮的引擎行为都保留。请假只是示例业务，不在核心包里。实现记录见 [IMPLEMENTATION.md](IMPLEMENTATION.md)。
+第 0 轮到第 15 轮的引擎行为都保留；第 16 轮（2026-10-25）是全量审计修复轮——堵住抄送任务可被驳回等越权路径、给同单并发办理加实例版本门（4093）、补齐租户过滤与代办脱敏、上线委托管理页。请假只是示例业务，不在核心包里。实现记录见 [IMPLEMENTATION.md](IMPLEMENTATION.md)。
 
 ## 包
 
@@ -62,11 +62,13 @@ app.UseApproval();
 app.Run();
 ```
 
-`AddApproval` 会加载审批程序集、挂上控制器，并扫描 `Approval.Data.Entities` 里的枚举 LOV。`UseApproval` 会调用 `UseCubeLov`，并把审批菜单上的自定义权限位授给 `admin` 的角色。这些位超出 `PermissionFlags.All`，不授的话管理员打开待办会 403。
+`AddApproval` 会加载审批程序集、挂上控制器，并扫描 `Approval.Data.Entities` 里的枚举 LOV。`UseApproval` 会调用 `UseCubeLov`，并把审批菜单上的权限位授给 `admin` 的角色。
+
+授权模型是三层（第 14/15 轮定型，别再给办理动作加回权限位）：办理类端点（发起/同意/驳回/转办/撤回/重提/加签/待办/已办/抄送/查看/检索/委托管理）只校验登录，数据边界在实体层由 `ApprovalException` 4031 把守；特权位只有两个——监控 64、选人 256（`Candidates` 返回全量用户目录，按需授予）；设计类端点（表单/流程）仍按菜单位授权（16 发布、32 保存设计）。自定义位全部压缩在 16~256 五档内，128 留空备用。
 
 宿主如果已经为自己的枚举调用过 `AddCubeLov` / `UseCubeLov`，改成 `AddApproval(scanLov: false)` 和 `UseApproval(useLov: false)`，并把 `Approval.Data.Entities` 加进原来的 `ScanNamespace`。
 
-启动后菜单来自 `GET /api/Admin/Index/GetMenuTree`：审批办理、表单定义、流程定义。办理接口在 `/api/Approval/Runtime/*`，设计接口在 `/api/ApprovalAdmin/FormDefinition/*` 和 `/api/ApprovalAdmin/Process/*`。
+启动后菜单来自 `GET /api/Admin/Index/GetMenuTree`：审批办理、委托代理、表单定义、流程定义。办理接口在 `/api/Approval/Runtime/*`，委托接口在 `/api/Approval/Delegation/*`，设计接口在 `/api/ApprovalAdmin/FormDefinition/*` 和 `/api/ApprovalAdmin/Process/*`。
 
 业务单据不要放进核心包。自己的表订阅状态变化，按实例编号回写：
 
@@ -87,7 +89,7 @@ ApprovalHost.InstanceChanged += instanceId =>
 
 `AddApproval` 默认开启魔方内置多租户（`CubeSetting.EnableTenant`），不需要额外配置。不想用时传 `AddApproval(enableTenant: false)`，此时完全不干预宿主配置，行为与 1.0 相同。
 
-隔离模型是**单库共享 + TenantId 列**，即魔方标准做法：审批全部 12 张表（分类、表单定义、表单版本、流程、流程版本、节点、连线、实例、表单值、字段值、任务、历史）都带 `TenantId` 列并实现 `ITenantScope`，由 `TenantInterceptor` 统一处理：
+隔离模型是**单库共享 + TenantId 列**，即魔方标准做法：审批全部 13 张表（分类、表单定义、表单版本、流程、流程版本、节点、连线、实例、表单值、字段值、任务、历史、委托范围）都带 `TenantId` 列并实现 `ITenantScope`，由 `TenantInterceptor` 统一处理：
 
 - 查询自动附加 `TenantId = 当前租户`，跨租户按主键也查不到（办理、撤回按「不存在」拒绝，不泄露存在性）；
 - 写入自动回填当前租户，实例、表单值、字段值、待办、历史在发起那一刻全部带上租户；
@@ -95,7 +97,9 @@ ApprovalHost.InstanceChanged += instanceId =>
 
 用户、角色、部门仍是魔方的，不按租户拆。谁能进哪个租户由 `TenantUser` 成员关系决定，与审批引擎无关。
 
-租户识别按魔方中间件优先级：`X-Tenant` 请求头（传租户**编码**）> `?tenantId=` 查询串 > Cookie。显式带了租户但不存在或已禁用，请求直接 400「租户不存在或已禁用」。开启时的强制模式默认是 Shadow 兼容期：旧客户端不带租户标识时放行并记影子日志；切 `TenantEnforceMode = Enforce` 后 fail-closed，普通用户没有有效租户上下文一律拒绝。审批菜单（办理、表单定义、流程定义及两个区域）声明 `Admin | Tenant` 双可见，租户模式和管理后台都能打开。
+租户识别按魔方中间件优先级：`X-Tenant` 请求头（传租户**编码**）> `?tenantId=` 查询串 > Cookie。显式带了租户但不存在或已禁用，请求直接 400「租户不存在或已禁用」。开启时的强制模式默认是 Shadow 兼容期：旧客户端不带租户标识时放行并记影子日志；切 `TenantEnforceMode = Enforce` 后 fail-closed，普通用户没有有效租户上下文一律拒绝。审批菜单（办理、委托代理、表单定义、流程定义及两个区域共 6 处）声明 `Admin | Tenant` 双可见，租户模式和管理后台都能打开。
+
+注意：XCode 的无参 `FindAll()` 不走租户拦截器（返回全表）。审批侧全部列表查询都改成了带条件的表达式查询（含恒真条件的兜底写法 `_.Id > 0`），新增查询时不要退回无参 `FindAll()`。
 
 1.0 升级注意：租户化后表单/流程的 `Code` 和实例的 `No` 从全局唯一改为 `(TenantId, Code/No)` 联合唯一，否则两个租户不能有同编码表单。`UseApproval` 启动时会自动清理这四个遗留全局唯一索引；清理失败不阻断启动，最坏情况留待手工 `DROP INDEX`。
 
@@ -105,13 +109,14 @@ ApprovalHost.InstanceChanged += instanceId =>
 
 ## 可选的 TDesign 页面
 
-NuGet 包不带前端。`samples/web` 是一份完整的魔方 TDesign 壳，用来演示本仓库的宿主。只要办理台和两个设计页时，把 `samples/web/src/pages/approval/` 拷进自己的前端，并在专用控制器表登记这三行（菜单仍由后端下发，这里只做页面映射）：
+NuGet 包不带前端。`samples/web` 是一份完整的魔方 TDesign 壳，用来演示本仓库的宿主。只要办理台、委托页和两个设计页时，把 `samples/web/src/pages/approval/` 拷进自己的前端，并在专用控制器表登记这四行（菜单仍由后端下发，这里只做页面映射）：
 
-- `Approval/Runtime` → 办理台
+- `Approval/Runtime` → 办理台（待办列表会标注「代 X 办」的代办任务）
+- `Approval/Delegation` → 委托代理（我委托的/委托我的，新增与停用）
 - `ApprovalAdmin/FormDefinition` → 表单设计
 - `ApprovalAdmin/Process` → 流程设计
 
-没有这三页时，接口仍然可用。办理控制器没有 `GetPage`，通用实体列表打不开办理台。
+没有这些页时，接口仍然可用。办理和委托控制器没有 `GetPage`，通用实体列表打不开它们。
 
 ## 本仓库的示例
 
@@ -133,7 +138,7 @@ npm install --no-audit --no-fund
 npm run dev
 ```
 
-`samples/web/.npmrc` 里 `engine-strict` 为 false。开发环境 Swagger 在 `http://127.0.0.1:5052/Swagger`。`Config/Cube.config` 里的 `JwtSecret` 只给示例，不能用于生产。
+`samples/web/.npmrc` 里 `engine-strict` 为 false。开发环境 Swagger 在 `http://127.0.0.1:5052/Swagger`。`Config/Cube.config` 里的 `JwtSecret` 只给示例，不能用于生产——宿主在生产环境（`ASPNETCORE_ENVIRONMENT=Production`）检测到该演示密钥会拒绝启动；演示账号也只在非生产环境播种。
 
 | 账号 | 密码 | 说明 |
 |------|------|------|
@@ -141,7 +146,7 @@ npm run dev
 | `student` | `pass1234` | 学生乙，用于本人发起 |
 | `counselor` | `pass1234` | 该生辅导员，用于办理待办 |
 
-三个账号在示例里都挂在管理员角色上，只为能登录办理。
+三个账号在示例里都挂在管理员角色上——第 14 轮之后办理只需登录，挂管理员角色是为了「选人」（256）和「监控」（64）两个特权位的演示。
 
 ## 目录
 
@@ -152,7 +157,7 @@ npm run dev
 | `samples/Approval.Host` | 薄宿主，只注册扩展并播种请假 |
 | `samples/Approval.Leave` | 请假单和状态回写，不进核心包 |
 | `samples/web` | 可选 TDesign 页面 |
-| `Approval.Tests` | 第 0 轮到第 12 轮测试 |
+| `Approval.Tests` | 第 0 轮到第 16 轮测试（60 个） |
 
 ## 有意不做
 

@@ -258,6 +258,22 @@ function attachInterceptors(instance: AxiosInstance) {
       }
       // HTTP 状态 401（认证端点 / 无 refreshToken）：清令牌 + 跳登录页
       if (status === 401) handleUnauthorized()
+      // 其余 HTTP 层错误（403/404/500…）：解析响应体里的服务端信封，透出 message + code，
+      // 否则调用方只能看到 "Request failed with status code 403" 这类 Axios 原始英文
+      const body = error?.response?.data
+      if (body && typeof body === 'object' && typeof (body as ApiEnvelope<unknown>).message === 'string' && (body as ApiEnvelope<unknown>).message) {
+        const enriched = new Error((body as ApiEnvelope<unknown>).message) as Error & { code?: number }
+        enriched.code = typeof (body as ApiEnvelope<unknown>).code === 'number' && (body as ApiEnvelope<unknown>).code !== 0
+          ? (body as ApiEnvelope<unknown>).code
+          : status
+        return Promise.reject(enriched)
+      }
+      // 断网 / 超时：无 response，给一句可读文案
+      if (!error?.response) {
+        const network = new Error('网络异常，请稍后重试') as Error & { code?: number }
+        network.code = -1
+        return Promise.reject(network)
+      }
       return Promise.reject(error)
     },
   )

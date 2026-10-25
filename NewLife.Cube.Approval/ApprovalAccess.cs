@@ -17,11 +17,12 @@ public static class ApprovalAccess
         return monitorIds != null && monitorIds.Contains(inst.Id);
     }
 
-    /// <summary>发起人、代发人、业务主体，以及该单上任一任务的办理人。</summary>
+    /// <summary>发起人、代发人、业务主体，以及该单上任一任务的办理人。有效委托的代理人与办理人同权，否则代办人打不开详情。</summary>
     public static Boolean IsParticipant(User user, ApprovalInstance inst)
     {
         if (inst.UserId == user.ID || inst.SubjectUserId == user.ID || inst.ProxyUserId == user.ID) return true;
-        return ApprovalTask.FindAll(ApprovalTask._.InstanceId == inst.Id).Any(task => task.AssigneeId == user.ID);
+        return ApprovalTask.FindAll(ApprovalTask._.InstanceId == inst.Id)
+            .Any(task => task.AssigneeId == user.ID || ApprovalAgent.CanHandle(user.ID, task));
     }
 
     /// <summary>对这个人来说，所有相关节点都标成隐藏的字段。</summary>
@@ -38,8 +39,11 @@ public static class ApprovalAccess
             if (start != null) nodes.Add(start);
         }
 
-        foreach (var task in ApprovalTask.FindAll(ApprovalTask._.InstanceId == inst.Id & ApprovalTask._.AssigneeId == user.ID))
+        // 本人任务和有效委托代办的任务都算：代理人对单据的可见范围与被代理的办理人一致，
+        // 不能因为代办恰好没有归属任务就绕过节点的隐藏字段
+        foreach (var task in ApprovalTask.FindAll(ApprovalTask._.InstanceId == inst.Id))
         {
+            if (task.AssigneeId != user.ID && !ApprovalAgent.CanHandle(user.ID, task)) continue;
             var node = graph.FindNode(task.NodeKey);
             if (node != null && nodes.All(item => item.Key != node.Key)) nodes.Add(node);
         }

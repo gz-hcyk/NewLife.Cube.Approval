@@ -32,10 +32,10 @@ public class FormDefinitionController : EntityController<ApprovalFormDefinition>
     [HttpGet]
     public ActionResult ByCategory()
     {
-        ApprovalCategory.Meta.Cache?.Clear("list", true);
-        var categories = ApprovalCategory.FindAll().Where(e => e.Enable).OrderBy(e => e.Sort).ThenBy(e => e.Id);
-        var forms = ApprovalFormDefinition.FindAll();
-        var processes = ApprovalProcess.FindAll();
+        // 无参 FindAll() 不经过租户拦截器（跨租户全表）；带恒真条件的表达式查询才会附加当前租户
+        var categories = ApprovalCategory.FindAll(ApprovalCategory._.Id > 0).Where(e => e.Enable).OrderBy(e => e.Sort).ThenBy(e => e.Id);
+        var forms = ApprovalFormDefinition.FindAll(ApprovalFormDefinition._.Id > 0);
+        var processes = ApprovalProcess.FindAll(ApprovalProcess._.Id > 0);
         var list = categories.Select(category => new
         {
             id = category.Id,

@@ -34,11 +34,23 @@ if (builder.Environment.IsDevelopment())
 
 var app = builder.Build();
 
+// 生产防线：示例密钥与 CORS 通配不能带上线。示例值标注过 not-for-production，
+// 但没有机制阻止被原样部署，这里 fail fast（测试宿主显式 UseEnvironment("Development")，不受影响）。
+if (app.Environment.IsProduction())
+{
+    var cube = CubeSetting.Current;
+    if (!String.IsNullOrEmpty(cube.JwtSecret) && cube.JwtSecret.Contains("not-for-production", StringComparison.OrdinalIgnoreCase))
+        throw new InvalidOperationException("生产环境不能使用示例 JwtSecret，请修改 Config/Cube.config 后再启动。");
+    if (cube.CorsOrigins == "*")
+        XTrace.WriteLine("警告：CorsOrigins=* 允许任意来源携带凭据跨站访问，生产环境应改为域名白名单。");
+}
+
 // 不要手写 EntityFactory.InitAll / InitConnection，UseCube 已内置预热。
 app.UseCube(app.Environment);
 app.UseApproval();
 LeaveHost.Attach();
-LeaveSample.Seed();
+// 演示数据（含 student/counselor 弱口令账号）只在非生产环境播种
+if (!app.Environment.IsProduction()) LeaveSample.Seed();
 
 if (app.Environment.IsDevelopment())
 {

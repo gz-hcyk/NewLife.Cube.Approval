@@ -100,12 +100,11 @@ public class ApprovalAgentScope : Entity<ApprovalAgentScope>, ITenantScope
     }
 
     #region 扩展查询
-    /// <summary>按编号查找。</summary>
+    /// <summary>按编号查找。表达式查询走数据库并附带租户条件；无参 FindAll() 读全表，不过租户拦截器。</summary>
     public static ApprovalAgentScope? FindById(Int32 id)
     {
         if (id <= 0) return null;
-        Meta.Cache?.Clear("find", true);
-        return FindAll().FirstOrDefault(e => e.Id == id);
+        return Find(_.Id == id);
     }
 
     /// <summary>某条委托的全部范围行。</summary>

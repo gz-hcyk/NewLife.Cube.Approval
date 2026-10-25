@@ -88,7 +88,8 @@ public class RuntimeController : ControllerBaseX
         try
         {
             _ = Current();
-            var list = ApprovalProcess.FindAll()
+            // 无参 FindAll() 不经过租户拦截器（跨租户全表）；带恒真条件的表达式查询才会附加当前租户
+            var list = ApprovalProcess.FindAll(ApprovalProcess._.Id > 0)
                 .Where(process => process.Enable && process.PublishedVersionId > 0)
                 .Select(process => new
                 {
@@ -422,7 +423,7 @@ public class RuntimeController : ControllerBaseX
                 throw new ApprovalException(4031, "无权查看该审批单");
             var raw = ApprovalFormData.FindById(inst.Id)?.Data;
             var form = ApprovalAccess.RedactForm(user, inst, raw, monitorIds);
-            return Json(0, "ok", Describe(inst, form), null);
+            return Json(0, "ok", Describe(inst, form, user.ID), null);
         }
         catch (ApprovalException ex)
         {
@@ -475,10 +476,10 @@ public class RuntimeController : ControllerBaseX
         var user = Current();
         var monitorIds = MonitorIds(user);
         var raw = ApprovalFormData.FindById(inst.Id)?.Data;
-        return Describe(inst, ApprovalAccess.RedactForm(user, inst, raw, monitorIds));
+        return Describe(inst, ApprovalAccess.RedactForm(user, inst, raw, monitorIds), user.ID);
     }
 
-    private static Object Describe(ApprovalInstance inst, String? formData)
+    private static Object Describe(ApprovalInstance inst, String? formData, Int32 viewerUserId)
     {
         var tasks = ApprovalTask.FindAll(ApprovalTask._.InstanceId == inst.Id);
         var history = ApprovalHistory.FindAllByInstanceId(inst.Id);
@@ -504,7 +505,7 @@ public class RuntimeController : ControllerBaseX
             formData,
             definition = version?.Definition ?? "",
             nodeFields = NodeFields(inst, version),
-            tasks = tasks.Select(DescribeTask),
+            tasks = tasks.Select(t => DescribeTask(t, viewerUserId)),
             history = history.Select(h => new
             {
                 action = h.Action,

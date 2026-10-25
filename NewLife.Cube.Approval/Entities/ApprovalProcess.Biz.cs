@@ -77,29 +77,50 @@ public partial class ApprovalProcess : Entity<ApprovalProcess>
         var next = ApprovalProcessVersion.FindAllByProcessId(Id).Max(e => e.Version) + 1;
         if (next < 1) next = 1;
 
-        if (PublishedVersionId > 0)
+        // 归档旧版、重写节点连线、草稿升版、改指针四步必须同进同出：
+        // 中途失败会把 PublishedVersionId 指向已归档版本，该流程从此不能发起
+        Meta.BeginTrans();
+        try
         {
-            var old = ApprovalProcessVersion.FindById(PublishedVersionId);
-            if (old != null && old.Status == VersionStatus.Published)
+            if (PublishedVersionId > 0)
             {
-                old.Status = VersionStatus.Archived;
-                old.Update();
+                var old = ApprovalProcessVersion.FindById(PublishedVersionId);
+                if (old != null && old.Status == VersionStatus.Published)
+                {
+                    old.Status = VersionStatus.Archived;
+                    old.Update();
+                }
             }
+
+            ReplaceGraph(draft.Id, graph);
+
+            draft.Version = next;
+            draft.Status = VersionStatus.Published;
+            draft.FormVersionId = formVersion.Id;
+            draft.NodeCount = graph.Nodes.Count;
+            draft.PublishTime = DateTime.Now;
+            draft.PublishUserId = userId;
+            draft.Update();
+
+            PublishedVersionId = draft.Id;
+            PublishedVersion = next;
+            Update();
+            Meta.Commit();
         }
-
-        ReplaceGraph(draft.Id, graph);
-
-        draft.Version = next;
-        draft.Status = VersionStatus.Published;
-        draft.FormVersionId = formVersion.Id;
-        draft.NodeCount = graph.Nodes.Count;
-        draft.PublishTime = DateTime.Now;
-        draft.PublishUserId = userId;
-        draft.Update();
-
-        PublishedVersionId = draft.Id;
-        PublishedVersion = next;
-        Update();
+        catch
+        {
+            Meta.Rollback();
+            throw;
+        }
+        finally
+        {
+            ApprovalProcessVersion.Meta.Cache?.Clear("publish", true);
+            ApprovalProcessVersion.Meta.SingleCache.Clear("publish");
+            ApprovalNode.Meta.Cache?.Clear("publish", true);
+            ApprovalNode.Meta.SingleCache.Clear("publish");
+            ApprovalTransition.Meta.Cache?.Clear("publish", true);
+            ApprovalTransition.Meta.SingleCache.Clear("publish");
+        }
         return draft;
     }
 

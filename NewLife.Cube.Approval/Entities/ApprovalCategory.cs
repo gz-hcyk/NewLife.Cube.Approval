@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Runtime.Serialization;
 using NewLife;
 using XCode;
+using XCode.Configuration;
 using XCode.DataAccessLayer;
 using XCode.Membership;
 
@@ -102,19 +103,29 @@ public class ApprovalCategory : Entity<ApprovalCategory>, ITenantScope
         }
     }
 
-    /// <summary>按编码查找。分类很少，查询前丢掉全表缓存，避免插入后仍读到空列表。</summary>
+    /// <summary>按编码查找。表达式查询走数据库并附带租户条件；无参 FindAll() 读全表，不过租户拦截器。</summary>
     public static ApprovalCategory? FindByCode(String code)
     {
         if (code.IsNullOrEmpty()) return null;
-        Meta.Cache?.Clear("find", true);
-        return FindAll().FirstOrDefault(e => e.Code == code);
+        return Find(_.Code == code);
     }
 
     /// <summary>按编号查找。</summary>
     public static ApprovalCategory? FindById(Int32 id)
     {
         if (id <= 0) return null;
-        Meta.Cache?.Clear("find", true);
-        return FindAll().FirstOrDefault(e => e.Id == id);
+        return Find(_.Id == id);
+    }
+
+    /// <summary>取得分类字段信息的快捷方式</summary>
+    public partial class _
+    {
+        /// <summary>编号</summary>
+        public static readonly Field Id = FindByName("Id");
+
+        /// <summary>编码</summary>
+        public static readonly Field Code = FindByName("Code");
+
+        static Field FindByName(String name) => Meta.Table.FindByName(name)!;
     }
 }

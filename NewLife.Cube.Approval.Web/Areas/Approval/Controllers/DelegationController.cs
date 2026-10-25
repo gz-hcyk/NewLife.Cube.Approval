@@ -48,9 +48,10 @@ public class DelegationController : ControllerBaseX
     {
         try
         {
-            var processes = ApprovalProcess.FindAll()
+            // 无参 FindAll() 不经过租户拦截器（跨租户全表）；带恒真条件的表达式查询才会附加当前租户
+            var processes = ApprovalProcess.FindAll(ApprovalProcess._.Id > 0)
                 .Select(e => new { id = e.Id, name = e.Name, categoryId = e.CategoryId }).ToArray();
-            var categories = ApprovalCategory.FindAll()
+            var categories = ApprovalCategory.FindAll(ApprovalCategory._.Id > 0)
                 .Select(e => new { id = e.Id, name = e.Name }).ToArray();
             return Json(0, "ok", new { processes, categories }, null);
         }

@@ -23,7 +23,7 @@ public static class ApprovalExtensions
     /// <param name="enableTenant">
     /// 为 true（默认）时开启魔方内置多租户 <c>CubeSetting.EnableTenant</c>（Shadow 兼容期：
     /// 旧客户端不带租户标识时放行并记录影子日志，切 Enforce 后 fail-closed）。
-    /// 审批 12 张表均带 TenantId 列，查询过滤与写入回填由 <see cref="XCode.Membership.TenantInterceptor"/> 自动完成，
+    /// 审批 13 张表（含第 13 轮的 ApprovalAgentScope）均带 TenantId 列，查询过滤与写入回填由 <see cref="XCode.Membership.TenantInterceptor"/> 自动完成，
     /// 审批菜单按 Admin|Tenant 双可见声明。传 false 时不干预宿主既有配置。
     /// </param>
     /// <returns>同一个服务集合。</returns>

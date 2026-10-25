@@ -3,6 +3,7 @@ using System.Runtime.Serialization;
 using System.Text.Json.Nodes;
 using NewLife;
 using XCode;
+using XCode.Configuration;
 using XCode.DataAccessLayer;
 using XCode.Membership;
 using Migration = XCode.DataAccessLayer.Migration;
@@ -100,7 +101,8 @@ public class ApprovalFieldValue : Entity<ApprovalFieldValue>, ITenantScope
         if (instanceId <= 0) return;
         EnsureReady();
         Meta.Cache?.Clear("rebuild", true);
-        foreach (var row in FindAll().Where(e => e.InstanceId == instanceId).ToList())
+        // 表达式查询按实例定位，顺带走租户拦截器；无参 FindAll() 会全表扫描（含其他租户）
+        foreach (var row in FindAll(_.InstanceId == instanceId).ToList())
             row.Delete();
 
         var version = formVersionId > 0 ? ApprovalFormVersion.FindById(formVersionId) : null;
@@ -128,10 +130,22 @@ public class ApprovalFieldValue : Entity<ApprovalFieldValue>, ITenantScope
             throw new ApprovalException(4001, "请填写字段和关键字");
         EnsureReady();
         Meta.Cache?.Clear("find", true);
-        return FindAll()
-            .Where(e => String.Equals(e.FieldKey, fieldKey, StringComparison.Ordinal)
-                && (e.FieldValue ?? "").Contains(keyword, StringComparison.Ordinal))
+        // 字段键在数据库侧等值过滤（带租户条件），关键字在内存里做 Ordinal 包含匹配
+        return FindAll(_.FieldKey == fieldKey)
+            .Where(e => (e.FieldValue ?? "").Contains(keyword, StringComparison.Ordinal))
             .ToList();
+    }
+
+    /// <summary>取得字段值字段信息的快捷方式</summary>
+    public partial class _
+    {
+        /// <summary>审批实例</summary>
+        public static readonly Field InstanceId = FindByName("InstanceId");
+
+        /// <summary>字段键</summary>
+        public static readonly Field FieldKey = FindByName("FieldKey");
+
+        static Field FindByName(String name) => Meta.Table.FindByName(name)!;
     }
 
     private static String? TextOf(JsonObject obj, String key)

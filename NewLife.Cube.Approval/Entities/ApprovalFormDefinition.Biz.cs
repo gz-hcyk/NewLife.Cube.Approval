@@ -61,27 +61,43 @@ public partial class ApprovalFormDefinition : Entity<ApprovalFormDefinition>
         var next = ApprovalFormVersion.FindAllByFormId(Id).Max(e => e.Version) + 1;
         if (next < 1) next = 1;
 
-        if (PublishedVersionId > 0)
+        // 归档旧版、草稿升版、改指针同进同出，避免中途失败后 PublishedVersionId 指向已归档版本
+        Meta.BeginTrans();
+        try
         {
-            var old = ApprovalFormVersion.FindById(PublishedVersionId);
-            if (old != null && old.Status == VersionStatus.Published)
+            if (PublishedVersionId > 0)
             {
-                old.Status = VersionStatus.Archived;
-                old.Update();
+                var old = ApprovalFormVersion.FindById(PublishedVersionId);
+                if (old != null && old.Status == VersionStatus.Published)
+                {
+                    old.Status = VersionStatus.Archived;
+                    old.Update();
+                }
             }
+
+            draft.Version = next;
+            draft.Status = VersionStatus.Published;
+            draft.FieldCount = count;
+            draft.SearchableKeys = FormSchema.SearchableKeys(draft.Schema);
+            draft.PublishTime = DateTime.Now;
+            draft.PublishUserId = userId;
+            draft.Update();
+
+            PublishedVersionId = draft.Id;
+            PublishedVersion = next;
+            Update();
+            Meta.Commit();
         }
-
-        draft.Version = next;
-        draft.Status = VersionStatus.Published;
-        draft.FieldCount = count;
-        draft.SearchableKeys = FormSchema.SearchableKeys(draft.Schema);
-        draft.PublishTime = DateTime.Now;
-        draft.PublishUserId = userId;
-        draft.Update();
-
-        PublishedVersionId = draft.Id;
-        PublishedVersion = next;
-        Update();
+        catch
+        {
+            Meta.Rollback();
+            throw;
+        }
+        finally
+        {
+            ApprovalFormVersion.Meta.Cache?.Clear("publish", true);
+            ApprovalFormVersion.Meta.SingleCache.Clear("publish");
+        }
         return draft;
     }
 }

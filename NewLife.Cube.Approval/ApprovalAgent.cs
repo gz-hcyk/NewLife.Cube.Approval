@@ -86,6 +86,7 @@ public static class ApprovalAgent
     /// <summary>
     /// 代办成功后扣减一次可用次数。框架语义是一次有效；Times 为 -1 表示无限制，不扣。
     /// 扣到 0 之后委托自然失效，GetAllValidByAgentId 不再返回它。
+    /// 条件更新原子扣减：并发办理不会都按同一个旧值扣成同一个数。
     /// </summary>
     public static void Consume(ApprovalTask task, Int32 operatorUserId)
     {
@@ -95,8 +96,11 @@ public static class ApprovalAgent
             if (agent.PrincipalId != task.AssigneeId) continue;
             if (agent.Times > 0)
             {
-                agent.Times--;
-                agent.Update();
+                _ = PrincipalAgent.Update(
+                    ["Times"],
+                    [agent.Times - 1],
+                    ["Id", "Times"],
+                    [agent.Id, agent.Times]);
             }
             return;
         }
@@ -164,9 +168,21 @@ public static class ApprovalAgent
         entity.Insert();
         try
         {
-            foreach (var (scopeType, scopeId) in scopes.Distinct())
+            var inserted = new List<ApprovalAgentScope>();
+            try
             {
-                new ApprovalAgentScope { AgentId = entity.Id, ScopeType = scopeType, ScopeId = scopeId }.Insert();
+                foreach (var (scopeType, scopeId) in scopes.Distinct())
+                {
+                    var row = new ApprovalAgentScope { AgentId = entity.Id, ScopeType = scopeType, ScopeId = scopeId };
+                    row.Insert();
+                    inserted.Add(row);
+                }
+            }
+            catch
+            {
+                // 范围行插到一半失败：连同已插入的一起删掉。半截范围会让“限定流程”被当成“全部待办”
+                foreach (var row in inserted) row.Delete();
+                throw;
             }
         }
         catch

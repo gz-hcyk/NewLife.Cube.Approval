@@ -13,7 +13,7 @@ public partial class ApprovalInstance
     /// <summary>本人发起或代发起，进入同一条已发布流程。</summary>
     public static ApprovalInstance Start(StartArgs args)
     {
-        if (args.RequestId.IsNullOrEmpty()) throw new ApprovalException(4001, "缺少请求号");
+        EnsureRequestId(args.RequestId);
         var existed = ApprovalHistory.FindAllByRequestId(args.RequestId);
         if (existed.Count > 0)
         {
@@ -86,6 +86,16 @@ public partial class ApprovalInstance
         ApprovalInstance? created = null;
         Run(() =>
         {
+            // 事务内复查一次同请求号。外层的查重在事务外，两个并发同号请求可能都查空后各自建单
+            var again = ApprovalHistory.FindAllByRequestId(args.RequestId);
+            if (again.Count > 0)
+            {
+                var mine = again.FirstOrDefault(row => row.OperatorId == args.OperatorUserId);
+                if (mine == null) throw new ApprovalException(4031, "无权重放该请求");
+                created = FindById(mine.InstanceId);
+                return;
+            }
+
             var inst = new ApprovalInstance
             {
                 No = NextNo(now),
@@ -138,23 +148,26 @@ public partial class ApprovalInstance
     /// <summary>同意。或签一人即可；会签要全员同意；依次同意后才产生下一人。</summary>
     public static ApprovalInstance Agree(Int64 taskId, Int32 operatorUserId, String? comment, String requestId, Int32 instanceVersion, String? clientIp, String? data = null)
     {
-        if (requestId.IsNullOrEmpty()) throw new ApprovalException(4001, "缺少请求号");
+        EnsureRequestId(requestId);
         ApprovalFieldValue.EnsureReady();
         ApprovalInstance? result = null;
+        ApprovalTask? delegated = null;
         Run(() =>
         {
             var task = ApprovalTask.FindById(taskId) ?? throw new ApprovalException(4041, "任务不存在");
             var inst = FindById(task.InstanceId) ?? throw new ApprovalException(4041, "审批单不存在");
             EnsureTenant(task);
             EnsureTenant(inst);
-            if (OwnedReplay(inst, requestId, operatorUserId, true) is { } replayAgree)
+            if (OwnedReplay(inst, requestId, operatorUserId) is { } replayAgree)
             {
                 result = replayAgree;
                 return;
             }
 
             EnsureHandle(task, inst, operatorUserId, instanceVersion);
-            var op = User.FindByID(operatorUserId)!;
+            if (task.Kind != TaskKind.Approve) throw new ApprovalException(4091, "只有审批任务可以同意");
+            var op = Operator(operatorUserId);
+            ClaimInstance(inst);
             var now = DateTime.Now;
             ApplyHandleData(inst, task.NodeKey, data, now, op);
             var claimed = ApprovalTask.Update(
@@ -171,39 +184,42 @@ public partial class ApprovalInstance
             var before = inst.Status;
             CompleteAfterAgree(inst, task, node, nodes, transitions, now);
             inst.LastActionTime = now;
-            inst.Version++;
             inst.Update();
-            // 代办扣减委托人名下的一次可用次数。跨库不回本事务，放在办理成功之后
-            ApprovalAgent.Consume(task, op.ID);
+            if (task.AssigneeId != op.ID) delegated = task;
             WriteHistory(inst, task, node, "agree", "同意", MarkAgent(comment, task, op),
                 before, inst.Status, requestId, clientIp, op, now);
-            ApprovalHost.Notify(inst.Id);
             result = inst;
         });
+        // 跨库写不可随本事务回滚的动作放在提交之后：先扣委托次数，再通知业务宿主
+        if (delegated != null) ConsumeQuietly(delegated, operatorUserId);
+        ApprovalHost.Notify(result!.Id);
         return FindById(result!.Id) ?? result;
     }
 
     /// <summary>驳回给发起人。发起人在代发起时是代发人。</summary>
     public static ApprovalInstance Reject(Int64 taskId, Int32 operatorUserId, String? comment, String requestId, Int32 instanceVersion, String? clientIp, String? data = null)
     {
-        if (requestId.IsNullOrEmpty()) throw new ApprovalException(4001, "缺少请求号");
+        EnsureRequestId(requestId);
         if (comment.IsNullOrEmpty()) throw new ApprovalException(4001, "驳回意见必填");
         ApprovalFieldValue.EnsureReady();
         ApprovalInstance? result = null;
+        ApprovalTask? delegated = null;
         Run(() =>
         {
             var task = ApprovalTask.FindById(taskId) ?? throw new ApprovalException(4041, "任务不存在");
             var inst = FindById(task.InstanceId) ?? throw new ApprovalException(4041, "审批单不存在");
             EnsureTenant(task);
             EnsureTenant(inst);
-            if (OwnedReplay(inst, requestId, operatorUserId, true) is { } replayReject)
+            if (OwnedReplay(inst, requestId, operatorUserId) is { } replayReject)
             {
                 result = replayReject;
                 return;
             }
 
             EnsureHandle(task, inst, operatorUserId, instanceVersion);
-            var op = User.FindByID(operatorUserId)!;
+            if (task.Kind != TaskKind.Approve) throw new ApprovalException(4091, "只有审批任务可以驳回");
+            var op = Operator(operatorUserId);
+            ClaimInstance(inst);
             var now = DateTime.Now;
             ApplyHandleData(inst, task.NodeKey, data, now, op);
             var claimed = ApprovalTask.Update(
@@ -221,23 +237,23 @@ public partial class ApprovalInstance
             inst.CurrentNodes = "";
             inst.EndTime = now;
             inst.LastActionTime = now;
-            inst.Version++;
             inst.Update();
             var node = ApprovalNode.FindAllByProcessVersionId(inst.ProcessVersionId).FirstOrDefault(e => e.NodeKey == task.NodeKey);
-            // 代办扣减委托人名下的一次可用次数。跨库不回本事务，放在办理成功之后
-            ApprovalAgent.Consume(task, op.ID);
+            if (task.AssigneeId != op.ID) delegated = task;
             var note = $"已退回发起人：{UserDisplay.Name(inst.UserId)}。{MarkAgent(comment, task, op)}";
             WriteHistory(inst, task, node, "reject", "驳回", note, before, inst.Status, requestId, clientIp, op, now);
-            ApprovalHost.Notify(inst.Id);
             result = inst;
         });
+        // 跨库写不可随本事务回滚的动作放在提交之后：先扣委托次数，再通知业务宿主
+        if (delegated != null) ConsumeQuietly(delegated, operatorUserId);
+        ApprovalHost.Notify(result!.Id);
         return FindById(result!.Id) ?? result;
     }
 
     /// <summary>转办给另一名启用用户。原待办变为已转办，接任人收到同一节点的新待办。</summary>
     public static ApprovalInstance Transfer(Int64 taskId, Int32 operatorUserId, Int32 targetUserId, String? comment, String requestId, Int32 instanceVersion, String? clientIp)
     {
-        if (requestId.IsNullOrEmpty()) throw new ApprovalException(4001, "缺少请求号");
+        EnsureRequestId(requestId);
         if (targetUserId <= 0) throw new ApprovalException(4001, "请选择转办对象");
         if (targetUserId == operatorUserId) throw new ApprovalException(4001, "不能转办给自己");
         ApprovalInstance? result = null;
@@ -247,19 +263,23 @@ public partial class ApprovalInstance
             var inst = FindById(task.InstanceId) ?? throw new ApprovalException(4041, "审批单不存在");
             EnsureTenant(task);
             EnsureTenant(inst);
-            if (OwnedReplay(inst, requestId, operatorUserId, false) is { } replayTransfer)
+            if (OwnedReplay(inst, requestId, operatorUserId) is { } replayTransfer)
             {
                 result = replayTransfer;
                 return;
             }
 
             EnsureHandle(task, inst, operatorUserId, instanceVersion);
+            if (task.Kind != TaskKind.Approve) throw new ApprovalException(4091, "只有审批任务可以转办");
+            // 转办改的是任务归属，必须由归属人本人操作；代办只允许同意和驳回
+            if (task.AssigneeId != operatorUserId) throw new ApprovalException(4031, "转办必须由任务归属人本人操作");
             var target = User.FindByID(targetUserId) ?? throw new ApprovalException(4041, "转办对象不存在");
             if (!target.Enable) throw new ApprovalException(4221, "转办对象已停用");
             if (PendingOnNode(inst, task).Any(t => t.AssigneeId == target.ID))
                 throw new ApprovalException(4001, "该用户已是当前节点的处理人");
 
-            var op = User.FindByID(operatorUserId)!;
+            var op = Operator(operatorUserId);
+            ClaimInstance(inst);
             var now = DateTime.Now;
             var claimed = ApprovalTask.Update(
                 ["Status", "HandleTime", "Comment", "UpdateTime"],
@@ -270,10 +290,11 @@ public partial class ApprovalInstance
 
             ClearTaskCache();
             var node = ApprovalNode.FindAllByProcessVersionId(inst.ProcessVersionId).First(e => e.NodeKey == task.NodeKey);
-            CreateTask(inst, node, target, task.Mode, task.Seq, TaskSource.Transfer, TaskKind.Approve, now);
+            // 加签任务转办后仍保持加签来源，嵌套加签限制和或签的加签等待判定才不会漏
+            var source = task.Source == TaskSource.AddSign ? TaskSource.AddSign : TaskSource.Transfer;
+            CreateTask(inst, node, target, task.Mode, task.Seq, source, TaskKind.Approve, now);
             var before = inst.Status;
             inst.LastActionTime = now;
-            inst.Version++;
             inst.Update();
             WriteHistory(inst, task, node, "transfer", "转办", $"转给{Display(target)}。{comment}", before, inst.Status, requestId, clientIp, op, now);
             result = inst;
@@ -284,13 +305,13 @@ public partial class ApprovalInstance
     /// <summary>撤回。默认只允许本轮还没有同意、驳回、转办或加签。代发起时只有发起人（代发人）可以撤。</summary>
     public static ApprovalInstance Withdraw(Int64 instanceId, Int32 operatorUserId, String? reason, String requestId, Int32 instanceVersion, String? clientIp)
     {
-        if (requestId.IsNullOrEmpty()) throw new ApprovalException(4001, "缺少请求号");
+        EnsureRequestId(requestId);
         ApprovalInstance? result = null;
         Run(() =>
         {
             var inst = FindById(instanceId) ?? throw new ApprovalException(4041, "审批单不存在");
             EnsureTenant(inst);
-            if (OwnedReplay(inst, requestId, operatorUserId, true) is { } replayWithdraw)
+            if (OwnedReplay(inst, requestId, operatorUserId) is { } replayWithdraw)
             {
                 result = replayWithdraw;
                 return;
@@ -304,7 +325,8 @@ public partial class ApprovalInstance
                 .Any(h => h.Round == inst.Round && h.Action is "agree" or "reject" or "transfer" or "addSign");
             if (handled) throw new ApprovalException(4091, "已有人处理，不能撤回");
 
-            var op = User.FindByID(operatorUserId) ?? throw new ApprovalException(4041, "当前用户不存在");
+            var op = Operator(operatorUserId);
+            ClaimInstance(inst);
             var now = DateTime.Now;
             CancelPending(inst.Id, 0, "发起人已撤回", now);
 
@@ -312,12 +334,11 @@ public partial class ApprovalInstance
             inst.Status = InstanceStatus.Draft;
             inst.CurrentNodes = "";
             inst.LastActionTime = now;
-            inst.Version++;
             inst.Update();
             WriteHistory(inst, null, null, "withdraw", "撤回", reason, before, inst.Status, requestId, clientIp, op, now);
-            ApprovalHost.Notify(inst.Id);
             result = inst;
         });
+        ApprovalHost.Notify(result!.Id);
         return FindById(result!.Id) ?? result;
     }
 
@@ -334,7 +355,7 @@ public partial class ApprovalInstance
         {
             var inst = FindById(instanceId) ?? throw new ApprovalException(4041, "审批单不存在");
             EnsureTenant(inst);
-            if (OwnedReplay(inst, requestId, operatorUserId, true) is { } replayResubmit)
+            if (OwnedReplay(inst, requestId, operatorUserId) is { } replayResubmit)
             {
                 result = replayResubmit;
                 return;
@@ -367,7 +388,8 @@ public partial class ApprovalInstance
                     throw new ApprovalException(4223, "该生辅导员没有可用用户");
             }
 
-            var op = User.FindByID(operatorUserId) ?? throw new ApprovalException(4041, "当前用户不存在");
+            var op = Operator(operatorUserId);
+            ClaimInstance(inst);
             var now = DateTime.Now;
             SaveForm(inst, normalized, op, now);
             var before = inst.Status;
@@ -376,23 +398,22 @@ public partial class ApprovalInstance
             inst.CounselorUserId = counselorId;
             inst.EndTime = DateTime.MinValue;
             inst.LastActionTime = now;
-            inst.Version++;
             inst.CurrentNodes = "";
             var start = nodes.FirstOrDefault(e => e.NodeType == "start")
                 ?? throw new ApprovalException(4222, "流程没有开始节点");
             Enter(inst, start, nodes, transitions, now);
             inst.Update();
             WriteHistory(inst, null, null, "resubmit", "重新提交", null, before, inst.Status, requestId, clientIp, op, now);
-            ApprovalHost.Notify(inst.Id);
             result = inst;
         });
+        ApprovalHost.Notify(result!.Id);
         return FindById(result!.Id) ?? result;
     }
 
     /// <summary>向后加签一级。当前任务记为已同意，同节点挂上加签待办，节点先不往下走。</summary>
     public static ApprovalInstance AddSign(Int64 taskId, Int32 operatorUserId, Int32 targetUserId, String? comment, String requestId, Int32 instanceVersion, String? clientIp)
     {
-        if (requestId.IsNullOrEmpty()) throw new ApprovalException(4001, "缺少请求号");
+        EnsureRequestId(requestId);
         if (targetUserId <= 0) throw new ApprovalException(4001, "请选择加签对象");
         if (targetUserId == operatorUserId) throw new ApprovalException(4001, "不能加签给自己");
         ApprovalInstance? result = null;
@@ -402,7 +423,7 @@ public partial class ApprovalInstance
             var inst = FindById(task.InstanceId) ?? throw new ApprovalException(4041, "审批单不存在");
             EnsureTenant(task);
             EnsureTenant(inst);
-            if (OwnedReplay(inst, requestId, operatorUserId, false) is { } replayAddSign)
+            if (OwnedReplay(inst, requestId, operatorUserId) is { } replayAddSign)
             {
                 result = replayAddSign;
                 return;
@@ -411,12 +432,15 @@ public partial class ApprovalInstance
             EnsureHandle(task, inst, operatorUserId, instanceVersion);
             if (task.Kind != TaskKind.Approve) throw new ApprovalException(4091, "只有审批任务可以加签");
             if (task.Source == TaskSource.AddSign) throw new ApprovalException(4091, "向后加签只允许一级");
+            // 加签在本节点追加办理人，必须由归属人本人操作；代办只允许同意和驳回
+            if (task.AssigneeId != operatorUserId) throw new ApprovalException(4031, "加签必须由任务归属人本人操作");
             var target = User.FindByID(targetUserId) ?? throw new ApprovalException(4041, "加签对象不存在");
             if (!target.Enable) throw new ApprovalException(4221, "加签对象已停用");
             if (PendingOnNode(inst, task).Any(t => t.AssigneeId == target.ID))
                 throw new ApprovalException(4001, "该用户已是当前节点的处理人");
 
-            var op = User.FindByID(operatorUserId)!;
+            var op = Operator(operatorUserId);
+            ClaimInstance(inst);
             var now = DateTime.Now;
             var claimed = ApprovalTask.Update(
                 ["Status", "HandleTime", "Comment", "UpdateTime"],
@@ -430,7 +454,6 @@ public partial class ApprovalInstance
             CreateTask(inst, node, target, task.Mode, task.Seq, TaskSource.AddSign, TaskKind.Approve, now);
             var before = inst.Status;
             inst.LastActionTime = now;
-            inst.Version++;
             inst.Update();
             WriteHistory(inst, task, node, "addSign", "加签", $"加签给{Display(target)}。{comment}", before, inst.Status, requestId, clientIp, op, now);
             result = inst;
@@ -441,7 +464,7 @@ public partial class ApprovalInstance
     /// <summary>抄送标为已阅。不推进流程，也不改实例版本，避免挡住正在办理的同意。</summary>
     public static ApprovalInstance Read(Int64 taskId, Int32 operatorUserId, String requestId, String? clientIp)
     {
-        if (requestId.IsNullOrEmpty()) throw new ApprovalException(4001, "缺少请求号");
+        EnsureRequestId(requestId);
         ApprovalInstance? result = null;
         Run(() =>
         {
@@ -449,16 +472,18 @@ public partial class ApprovalInstance
             var inst = FindById(task.InstanceId) ?? throw new ApprovalException(4041, "审批单不存在");
             EnsureTenant(task);
             EnsureTenant(inst);
-            if (OwnedReplay(inst, requestId, operatorUserId, false) is { } replayRead)
+            if (OwnedReplay(inst, requestId, operatorUserId) is { } replayRead)
             {
                 result = replayRead;
                 return;
             }
 
             if (task.Kind != TaskKind.Cc) throw new ApprovalException(4091, "只有抄送可以标为已阅");
-            if (task.AssigneeId != operatorUserId) throw new ApprovalException(4031, "您不是该抄送的接收人");
+            // 代办的抄送同样可以标已阅，与待办展开保持一致；CanHandle 按有效委托和范围放行
+            if (task.AssigneeId != operatorUserId && !ApprovalAgent.CanHandle(operatorUserId, task))
+                throw new ApprovalException(4031, "您不是该抄送的接收人");
             if (task.Status != TaskStatus.Pending) throw new ApprovalException(4092, "该抄送已处理");
-            var op = User.FindByID(operatorUserId) ?? throw new ApprovalException(4041, "当前用户不存在");
+            var op = Operator(operatorUserId);
             var now = DateTime.Now;
             var claimed = ApprovalTask.Update(
                 ["Status", "HandleTime", "UpdateTime"],
@@ -469,7 +494,7 @@ public partial class ApprovalInstance
 
             ClearTaskCache();
             var node = ApprovalNode.FindAllByProcessVersionId(inst.ProcessVersionId).FirstOrDefault(e => e.NodeKey == task.NodeKey);
-            WriteHistory(inst, task, node, "read", "已阅", null, inst.Status, inst.Status, requestId, clientIp, op, now);
+            WriteHistory(inst, task, node, "read", "已阅", MarkAgent(null, task, op), inst.Status, inst.Status, requestId, clientIp, op, now);
             result = inst;
         });
         return FindById(result!.Id) ?? result;
@@ -489,18 +514,17 @@ public partial class ApprovalInstance
 
     /// <summary>
     /// 同一请求号只重放给当初的操作者。不是这个人时拒绝，并且不把单据交出去。
+    /// 重放不再触发宿主通知：各办理入口在事务提交后统一通知。
     /// </summary>
     /// <param name="inst">已经按任务或实例载入的单据。</param>
     /// <param name="requestId">客户端请求号。</param>
     /// <param name="operatorUserId">当前操作者。</param>
-    /// <param name="notify">为 true 时，重放也通知业务宿主。</param>
     /// <returns>可以重放时返回原单据；这个请求号还没用过时返回 null。</returns>
-    private static ApprovalInstance? OwnedReplay(ApprovalInstance inst, String requestId, Int32 operatorUserId, Boolean notify)
+    private static ApprovalInstance? OwnedReplay(ApprovalInstance inst, String requestId, Int32 operatorUserId)
     {
         var dup = ApprovalHistory.FindByInstanceIdAndRequestId(inst.Id, requestId);
         if (dup == null) return null;
         if (dup.OperatorId != operatorUserId) throw new ApprovalException(4031, "无权重放该请求");
-        if (notify) ApprovalHost.Notify(inst.Id);
         return inst;
     }
 
@@ -526,6 +550,56 @@ public partial class ApprovalInstance
         if (inst.Status != InstanceStatus.Running) throw new ApprovalException(4091, "当前状态不允许该操作");
         if (instanceVersion > 0 && inst.Version != instanceVersion)
             throw new ApprovalException(4093, "单据已变化，请刷新后重试");
+    }
+
+    /// <summary>
+    /// 请求号非空，且不能占用系统保留前缀 choose-。排他网关把选中出线记在
+    /// choose-轮次-节点 这个请求号上，靠历史的 (InstanceId, RequestId) 唯一索引去重；
+    /// 客户端抢占同号会让选择记录写不进去，含排他的并行流程在汇聚处等不到跳过判定而卡死。
+    /// </summary>
+    private static void EnsureRequestId(String requestId)
+    {
+        if (requestId.IsNullOrEmpty()) throw new ApprovalException(4001, "缺少请求号");
+        if (requestId.StartsWith("choose-", StringComparison.OrdinalIgnoreCase))
+            throw new ApprovalException(4001, "请求号使用了系统保留前缀");
+    }
+
+    /// <summary>办理人必须存在且启用。停用用户的存活会话不能再同意、驳回、转办、加签、已阅、撤回或重提。</summary>
+    private static User Operator(Int32 userId) =>
+        User.FindByID(userId) is { Enable: true } op
+            ? op
+            : throw new ApprovalException(4221, "当前用户不存在或已停用");
+
+    /// <summary>
+    /// 抢占这张单的办理权：把实例版本原子加一。同一单上的并发办理（或签两人同时同意、同意对撤回）
+    /// 只有一个事务能更新成功，另一个在这里失败回滚（4093），避免节点重复推进和任务被并发覆盖。
+    /// 后续的 inst.Update() 不再手动 Version++，版本变化全部经此门。
+    /// </summary>
+    private static void ClaimInstance(ApprovalInstance inst)
+    {
+        var claimed = Update(
+            ["Version"],
+            [inst.Version + 1],
+            ["Id", "Version"],
+            [inst.Id, inst.Version]);
+        if (claimed != 1) throw new ApprovalException(4093, "单据已变化，请刷新后重试");
+        inst.Version++;
+    }
+
+    /// <summary>
+    /// 事务提交后扣减委托次数。PrincipalAgent 在 Membership 库，扣减不能随审批事务回滚；
+    /// 放在提交后意味着极端崩溃窗口可能少扣一次（宽松方向），失败只记日志不阻断已成功的办理。
+    /// </summary>
+    private static void ConsumeQuietly(ApprovalTask task, Int32 operatorUserId)
+    {
+        try
+        {
+            ApprovalAgent.Consume(task, operatorUserId);
+        }
+        catch (Exception ex)
+        {
+            NewLife.Log.XTrace.WriteException(ex);
+        }
     }
 
     /// <summary>进入节点。或签、会签为每个办理人生成待办；依次审批只生成当前这一人。</summary>
@@ -600,7 +674,8 @@ public partial class ApprovalInstance
 
     private static void Advance(ApprovalInstance inst, String nodeKey, IList<ApprovalNode> nodes, IList<ApprovalTransition> transitions, DateTime now)
     {
-        var edge = transitions.Where(e => e.FromKey == nodeKey).OrderBy(e => e.Sort).FirstOrDefault()
+        // 非排他节点有多条出线时只走一条：优先级小者先，并列时按 Sort（与发布校验的口径一致）
+        var edge = transitions.Where(e => e.FromKey == nodeKey).OrderBy(e => e.Priority).ThenBy(e => e.Sort).FirstOrDefault()
             ?? throw new ApprovalException(4222, "当前节点没有出线");
         var next = nodes.FirstOrDefault(e => e.NodeKey == edge.ToKey)
             ?? throw new ApprovalException(4222, "出线指向了不存在的节点");
@@ -698,7 +773,7 @@ public partial class ApprovalInstance
             }
         }
 
-        var forward = transitions.Where(e => e.FromKey == node.NodeKey).OrderBy(e => e.Sort).FirstOrDefault()
+        var forward = transitions.Where(e => e.FromKey == node.NodeKey).OrderBy(e => e.Priority).ThenBy(e => e.Sort).FirstOrDefault()
             ?? throw new ApprovalException(4222, "节点没有出线：" + node.Name);
         var following = nodes.FirstOrDefault(e => e.NodeKey == forward.ToKey)
             ?? throw new ApprovalException(4222, "出线指向了不存在的节点");
@@ -1053,11 +1128,12 @@ public partial class ApprovalInstance
         foreach (var item in pending)
         {
             if (item.Id == kept.Id || item.NodeKey != kept.NodeKey || item.Round != kept.Round) continue;
-            item.Status = TaskStatus.Canceled;
-            item.Comment = comment;
-            item.HandleTime = now;
-            item.UpdateTime = now;
-            item.Update();
+            // 条件更新：只取消仍是待处理的任务，避免把并发期间已被他人处理的任务覆盖回已取消
+            ApprovalTask.Update(
+                ["Status", "Comment", "HandleTime", "UpdateTime"],
+                [TaskStatus.Canceled, comment, now, now],
+                ["Id", "Status"],
+                [item.Id, TaskStatus.Pending]);
         }
     }
 
@@ -1068,11 +1144,12 @@ public partial class ApprovalInstance
         foreach (var item in pending)
         {
             if (item.Id == keptTaskId) continue;
-            item.Status = TaskStatus.Canceled;
-            item.Comment = comment;
-            item.HandleTime = now;
-            item.UpdateTime = now;
-            item.Update();
+            // 条件更新：只取消仍是待处理的任务，避免覆盖并发期间已被处理的结果
+            ApprovalTask.Update(
+                ["Status", "Comment", "HandleTime", "UpdateTime"],
+                [TaskStatus.Canceled, comment, now, now],
+                ["Id", "Status"],
+                [item.Id, TaskStatus.Pending]);
         }
     }
 

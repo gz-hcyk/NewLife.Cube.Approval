@@ -48,7 +48,8 @@ public class ReleaseGateTests
             OperatorUserId = stranger.ID,
             RequestId = "choose-1-x",
         }));
-        Assert.Equal(4031, stolenChoose.Code);
+        // choose- 是系统保留前缀（排他选择记录的请求号），入口直接拒绝，比旧版的事后 4031 拦得更早
+        Assert.Equal(4001, stolenChoose.Code);
         Assert.DoesNotContain(secret, stolenChoose.Message);
 
         var again = ApprovalInstance.Start(new ApprovalInstance.StartArgs
@@ -81,7 +82,8 @@ public class ReleaseGateTests
         var task = ApprovalTask.FindPending(inst.Id).Single();
         var agreeId = "gate2-ag-" + mark;
 
-        Assert.Equal(4031, Assert.Throws<ApprovalException>(() =>
+        // choose- 保留前缀入口即拒（4001）；其余越权仍是 4031
+        Assert.Equal(4001, Assert.Throws<ApprovalException>(() =>
             ApprovalInstance.Agree(task.Id, stranger.ID, "越权", "choose-1-x", inst.Version, "127.0.0.1")).Code);
         Assert.Equal(4031, Assert.Throws<ApprovalException>(() =>
             ApprovalInstance.Transfer(task.Id, stranger.ID, target.ID, "转走", "gate2-tr-" + mark, inst.Version, "127.0.0.1")).Code);

@@ -35,6 +35,14 @@
 
     <t-drawer v-model:visible="detailOpen" :header="detail?.title || '审批详情'" size="720px" :footer="false" :close-btn="true">
       <template v-if="detail">
+        <t-alert
+          v-if="activeTask?.agentOf && activeTask.agentOf > 0"
+          theme="warning"
+          class="agent-banner"
+          :close="false"
+        >
+          您正在代办 {{ activeTask.agentOfName || '委托人' }} 的任务，办理记录会标注代办身份。
+        </t-alert>
         <t-descriptions :column="2" item-layout="horizontal">
           <t-descriptions-item label="状态">{{ instanceStatus(detail.status) }}</t-descriptions-item>
           <t-descriptions-item label="轮次">{{ detail.round }}</t-descriptions-item>
@@ -146,6 +154,8 @@ interface TaskRow {
   instanceId: string;
   assigneeId: number;
   assigneeName: string;
+  agentOf?: number;
+  agentOfName?: string | null;
   nodeName: string;
   nodeKey: string;
   status: number;
@@ -267,6 +277,7 @@ const columns = [
   { colKey: 'title', title: '标题' },
   { colKey: 'nodeName', title: '节点' },
   { colKey: 'assigneeName', title: '办理人' },
+  { colKey: 'agentText', title: '归属' },
   { colKey: 'statusText', title: '状态' },
 ];
 const draftColumns = [
@@ -281,7 +292,12 @@ const searchColumns = [
 ];
 const displayRows = computed(() => (tab.value === 'drafts'
   ? drafts.value
-  : rows.value.map((row) => ({ ...row, statusText: taskStatus(row.status) }))));
+  : rows.value.map((row) => ({
+      ...row,
+      // 代办的任务归属人仍是原办理人，用「代 X 办」标出来，避免误当成自己的单
+      agentText: row.agentOf && row.agentOf > 0 ? `代${row.agentOfName || row.agentOf}办` : '本人',
+      statusText: taskStatus(row.status),
+    }))));
 const searchRows = computed(() => hits.value.map((hit) => ({ ...hit, statusText: instanceStatus(hit.status) })));
 const meLabel = computed(() => me.value?.displayName || me.value?.name || '');
 const userOptions = computed(() => people.value.map((p) => ({ label: p.displayName || p.name, value: p.id })));
@@ -373,7 +389,10 @@ function taskStatus(status: number) {
   return ['待处理', '已同意', '已驳回', '已转办', '已取消', '已阅'][status] || String(status);
 }
 function requestId() {
-  return crypto.randomUUID();
+  // crypto.randomUUID 只在安全上下文（HTTPS / localhost）存在；内网 http://IP 部署下必须兜底
+  const c = globalThis.crypto as Crypto | undefined
+  if (typeof c?.randomUUID === 'function') return c.randomUUID()
+  return `r-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
 }
 async function unwrap<T>(pending: Promise<ApiEnvelope<T>>) {
   const body = await pending;
@@ -551,23 +570,29 @@ async function loadStartFields(processId?: number) {
 async function openStart() {
   try {
     me.value = await unwrap(getApi<Person>('/Approval/Runtime/Me'));
-    people.value = (await unwrap(getApi<Person[]>('/Approval/Runtime/Candidates'))) || [];
     processes.value = (await unwrap(getApi<ProcessOption[]>('/Approval/Runtime/Processes'))) || [];
-    start.value = {
-      processId: processes.value[0]?.id,
-      proxy: false,
-      subjectUserId: undefined,
-      counselorUserId: undefined,
-      reason: '',
-    };
-    fieldValues.value = {};
-    pickUsers.value = {};
-    picks.value = [];
-    await loadStartFields(start.value.processId);
-    startOpen.value = true;
   } catch (error) {
     tell(error);
+    return;
   }
+  // 选人是特权位（256）：没授位的普通用户只是不能代发起/选辅导员/自选办理人，本人发起不受影响，不能连坐
+  try {
+    people.value = (await unwrap(getApi<Person[]>('/Approval/Runtime/Candidates'))) || [];
+  } catch {
+    people.value = [];
+  }
+  start.value = {
+    processId: processes.value[0]?.id,
+    proxy: false,
+    subjectUserId: undefined,
+    counselorUserId: undefined,
+    reason: '',
+  };
+  fieldValues.value = {};
+  pickUsers.value = {};
+  picks.value = [];
+  await loadStartFields(start.value.processId);
+  startOpen.value = true;
 }
 function startPayload(studentId: number) {
   const data: Record<string, string | number> = { studentUserId: studentId };
@@ -593,6 +618,11 @@ async function submitStart() {
   }
   if (start.value.proxy && studentId === me.value?.id) {
     MessagePlugin.warning('代发起不能选择自己');
+    return;
+  }
+  // 需要选人（代发起 / 辅导员 / 自选办理人）但选人接口不可用（缺 256 特权位）时给出可读提示
+  if ((start.value.proxy || needCounselor || picks.value.length > 0) && !people.value.length) {
+    MessagePlugin.warning('选人名单不可用：办理人选择需要「选人」权限，请联系管理员');
     return;
   }
   saving.value = true;
@@ -717,6 +747,7 @@ onMounted(loadList);
 
 <style scoped>
 .block-title { margin: 16px 0 8px; }
+.agent-banner { margin-bottom: 12px; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .gap { margin-top: 12px; }
 .search-bar { display: flex; gap: 8px; margin: 12px 0; max-width: 480px; }
