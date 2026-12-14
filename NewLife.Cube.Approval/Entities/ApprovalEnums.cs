@@ -44,6 +44,10 @@ public enum InstanceStatus
     /// <summary>已终止。</summary>
     [Description("已终止")]
     Terminated = 5,
+
+    /// <summary>待补充。审批人退回补正，发起人可在原单上重新提交。</summary>
+    [Description("待补充")]
+    Supplement = 6,
 }
 
 /// <summary>任务类型。</summary>
@@ -84,6 +88,10 @@ public enum TaskStatus
     /// <summary>已阅。</summary>
     [Description("已阅")]
     Read = 5,
+
+    /// <summary>已退回。审批人退回补正，单据回到发起人。</summary>
+    [Description("已退回")]
+    Returned = 6,
 }
 
 /// <summary>任务来源。</summary>

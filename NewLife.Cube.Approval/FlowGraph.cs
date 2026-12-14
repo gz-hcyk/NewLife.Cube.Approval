@@ -126,6 +126,8 @@ public sealed class FlowGraph
                 throw new ApprovalException(4222, "排他网关必须恰好有一条默认出线：" + node.Key);
             if (outs.Any(e => !e.Default && e.Condition == null))
                 throw new ApprovalException(4222, "排他网关的非默认出线必须有条件：" + node.Key);
+            foreach (var edge in outs.Where(e => !e.Default && e.Condition != null))
+                CheckCondition(edge.Condition!, edge.Key);
         }
 
         foreach (var node in Nodes.Where(e => e.Type == "parallel"))
@@ -139,6 +141,48 @@ public sealed class FlowGraph
         }
 
         CheckParallelPairs();
+    }
+
+    /// <summary>
+    /// 条件结构校验：组合节点必须有 items 且 logic 为 and/or，叶子必须有比较符。
+    /// 组合与叶子不能混填（既写 field 又写 items），否则运行时会含糊地短路。
+    /// </summary>
+    private static void CheckCondition(FlowCondition condition, String edgeKey, Int32 depth = 0)
+    {
+        if (depth > 5) throw new ApprovalException(4222, "条件嵌套过深：" + edgeKey);
+
+        var logic = (condition.Logic ?? "").Trim().ToLowerInvariant();
+        if (logic.Length > 0)
+        {
+            if (logic is not ("and" or "or"))
+                throw new ApprovalException(4222, $"条件组合只支持 and/or：{edgeKey}");
+            if (!condition.Field.IsNullOrEmpty() || condition.Items == null || condition.Items.Count == 0)
+                throw new ApprovalException(4222, "组合条件必须写成 items，且不能同时指定字段：" + edgeKey);
+            foreach (var item in condition.Items)
+                CheckCondition(item, edgeKey, depth + 1);
+            return;
+        }
+
+        if (condition.Items is { Count: > 0 })
+            throw new ApprovalException(4222, "条件缺少 logic：请选择 and 或 or：" + edgeKey);
+        if (condition.Field.IsNullOrEmpty() && condition.Var.IsNullOrEmpty())
+            throw new ApprovalException(4222, "条件必须指定表单字段或内置变量：" + edgeKey);
+        if (!condition.Field.IsNullOrEmpty() && !condition.Var.IsNullOrEmpty())
+            throw new ApprovalException(4222, "条件不能同时指定表单字段和内置变量：" + edgeKey);
+
+        var op = (condition.Op ?? "eq").Trim().ToLowerInvariant();
+        if (op is not ("eq" or "ne" or "gt" or "ge" or "gte" or "lt" or "le" or "lte" or "in"))
+            throw new ApprovalException(4222, "条件比较符不支持：" + op);
+        // 「属于」宽容处理存量数据：逗号分隔的字符串就地转成数组，运行时不至于静默判假
+        if (op == "in" && condition.Value is not JsonArray)
+        {
+            var raw = condition.Value is JsonValue value && value.TryGetValue<String>(out var text) ? text : null;
+            if (raw.IsNullOrEmpty()) throw new ApprovalException(4222, "「属于」的条件值不能为空：" + edgeKey);
+            var array = new JsonArray();
+            foreach (var part in raw!.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                array.Add(JsonValue.Create(part));
+            condition.Value = array;
+        }
     }
 
     /// <summary>成对、不嵌套。每条分支在结束前都汇入同一个汇聚。</summary>
@@ -256,7 +300,9 @@ public sealed class FlowGraph
     {
         if (!condition.Logic.IsNullOrEmpty())
         {
-            var items = condition.Items ?? [];
+            // 空 items 的 and 在 All() 下会恒为 true，等于无条件命中，必须按假处理
+            var items = condition.Items;
+            if (items == null || items.Count == 0) return false;
             var hits = items.Select(e => ConditionMatch(e, formJson, applicantUserId, applicantDepartmentId)).ToList();
             return condition.Logic.Equals("or", StringComparison.OrdinalIgnoreCase) ? hits.Any(e => e) : hits.All(e => e);
         }
@@ -477,11 +523,42 @@ public sealed class FlowCondition
     public List<FlowCondition>? Items { get; set; }
 }
 
-/// <summary>表单结构的最低校验：字段键唯一。</summary>
+/// <summary>表单结构校验：字段键唯一、类型合法、选项与默认值自洽。</summary>
+/// <remarks>
+/// 第 18 轮把结构从「只有 key/label/search」扩到带类型的字段定义。旧结构不带 type，
+/// 一律按 text 处理，因此历史表单和用例不改也能发布。
+/// </remarks>
 public static class FormSchema
 {
+    /// <summary>支持的字段类型（规范形态，大小写敏感）。</summary>
+    public static readonly String[] Types = ["text", "textarea", "number", "amount", "date", "select", "multiSelect", "user", "department", "switch"];
+
+    /// <summary>
+    /// 把外部传入的类型规范成 <see cref="Types"/> 里的写法。multiSelect 是驼峰，
+    /// 不能简单 ToLowerInvariant，否则会被判成未知类型。无法识别返回 null。
+    /// </summary>
+    private static String? NormalizeType(String? type)
+    {
+        var text = (type ?? "").Trim();
+        if (text.Length == 0) return "text";
+        foreach (var item in Types)
+        {
+            if (String.Equals(item, text, StringComparison.OrdinalIgnoreCase)) return item;
+        }
+
+        return null;
+    }
+
     /// <summary>校验并返回字段数。</summary>
     public static Int32 Check(String? schema)
+    {
+        var fields = Fields(schema);
+        if (fields.Count == 0) throw new ApprovalException(4222, "表单至少要有一个字段");
+        return fields.Count;
+    }
+
+    /// <summary>解析并逐项校验字段定义。结构不合法直接抛 4222。</summary>
+    public static List<FormField> Fields(String? schema)
     {
         if (schema.IsNullOrEmpty()) throw new ApprovalException(4222, "表单结构为空");
         try
@@ -493,6 +570,7 @@ public static class FormSchema
                 throw new ApprovalException(4222, "表单结构缺少 fields");
 
             var keys = new HashSet<String>(StringComparer.Ordinal);
+            var list = new List<FormField>();
             foreach (var field in fields.EnumerateArray())
             {
                 if (!field.TryGetProperty("key", out var keyNode))
@@ -500,10 +578,12 @@ public static class FormSchema
                 var key = keyNode.GetString();
                 if (key.IsNullOrEmpty() || !keys.Add(key))
                     throw new ApprovalException(4222, "字段键重复或为空");
+
+                var item = ReadField(field, key!);
+                list.Add(item);
             }
 
-            if (keys.Count == 0) throw new ApprovalException(4222, "表单至少要有一个字段");
-            return keys.Count;
+            return list;
         }
         catch (ApprovalException)
         {
@@ -513,6 +593,187 @@ public static class FormSchema
         {
             throw new ApprovalException(4222, "表单结构无法解析：" + ex.Message);
         }
+    }
+
+    private static FormField ReadField(JsonElement field, String key)
+    {
+        var label = Text(field, "label");
+        var type = NormalizeType(Text(field, "type"))
+            ?? throw new ApprovalException(4222, $"字段类型不支持：{key}={Text(field, "type")}");
+
+        var item = new FormField
+        {
+            Key = key,
+            Label = label.IsNullOrEmpty() ? key : label!,
+            Type = type,
+            Required = Flag(field, "required"),
+            Search = Flag(field, "search"),
+            Placeholder = Text(field, "placeholder"),
+            Hint = Text(field, "hint"),
+            MaxLength = (Int32)(Number(field, "maxLength") ?? 0),
+            Min = Number(field, "min"),
+            Max = Number(field, "max"),
+            Options = [],
+        };
+
+        if (item.MaxLength < 0) throw new ApprovalException(4222, "字段最大长度不能为负数：" + key);
+        if (item.Min != null && item.Max != null && item.Min > item.Max)
+            throw new ApprovalException(4222, "字段最小值大于最大值：" + key);
+
+        if (field.TryGetProperty("options", out var options) && options.ValueKind == JsonValueKind.Array)
+        {
+            var values = new HashSet<String>(StringComparer.Ordinal);
+            foreach (var option in options.EnumerateArray())
+            {
+                var value = option.ValueKind == JsonValueKind.Object ? Text(option, "value") : option.ToString();
+                if (value.IsNullOrEmpty()) continue;
+                if (!values.Add(value!))
+                    throw new ApprovalException(4222, $"字段选项值重复：{key}={value}");
+                var text = option.ValueKind == JsonValueKind.Object ? Text(option, "label") : null;
+                item.Options.Add(new FieldOption { Label = text.IsNullOrEmpty() ? value! : text!, Value = value! });
+            }
+        }
+
+        if (type is "select" or "multiSelect")
+        {
+            if (item.Options.Count == 0) throw new ApprovalException(4222, "下拉字段必须有选项：" + key);
+        }
+
+        if (field.TryGetProperty("default", out var fallback) && fallback.ValueKind != JsonValueKind.Null)
+        {
+            item.Default = fallback.GetRawText();
+            // 默认值也要过一遍类型校验（避免设计期埋下运行时必然失败的字段），
+            // 但错误码要转成 4222：这是结构问题，不是用户填错值
+            try
+            {
+                ValidateValue(key, type, fallback, item);
+            }
+            catch (ApprovalException ex)
+            {
+                throw new ApprovalException(4222, "字段默认值不合法：" + ex.Message);
+            }
+        }
+
+        return item;
+    }
+
+    private static String? Text(JsonElement element, String name) =>
+        element.TryGetProperty(name, out var node) && node.ValueKind == JsonValueKind.String ? node.GetString() : null;
+
+    private static Boolean Flag(JsonElement element, String name) =>
+        element.TryGetProperty(name, out var node) && node.ValueKind == JsonValueKind.True;
+
+    private static Decimal? Number(JsonElement element, String name)
+    {
+        if (!element.TryGetProperty(name, out var node)) return null;
+        return node.ValueKind switch
+        {
+            JsonValueKind.Number => node.GetDecimal(),
+            JsonValueKind.String when Decimal.TryParse(node.GetString(), NumberStyles.Number, CultureInfo.InvariantCulture, out var parsed) => parsed,
+            _ => null,
+        };
+    }
+
+    /// <summary>
+    /// 按字段定义校验表单值。只校验结构里存在的字段；required 只对 <paramref name="requiredKeys"/> 里的键生效，
+    /// 由调用方按当前节点的可编辑范围给出（开始节点用可见字段，办理节点只认本轮可编辑字段）。
+    /// </summary>
+    public static void ValidateValues(JsonObject data, IReadOnlyList<FormField> fields, ISet<String>? requiredKeys)
+    {
+        foreach (var field in fields)
+        {
+            if (!data.TryGetPropertyValue(field.Key, out var node) || node == null || IsBlank(node))
+            {
+                if (requiredKeys != null && requiredKeys.Contains(field.Key))
+                    throw new ApprovalException(4221, "请填写" + field.Label);
+                continue;
+            }
+
+            // 统一转成 JsonElement 走同一套校验；JsonNode 侧只负责判断空值
+            using var doc = JsonDocument.Parse(node.ToJsonString());
+            ValidateValue(field.Key, field.Type, doc.RootElement, field);
+        }
+    }
+
+    private static Boolean IsBlank(JsonNode node)
+    {
+        if (node is JsonArray array) return array.Count == 0;
+        if (node is JsonValue value)
+        {
+            if (value.TryGetValue<String>(out var text)) return text.IsNullOrEmpty();
+            return false;
+        }
+
+        return false;
+    }
+
+    /// <summary>单个值的类型校验。数字允许数字字符串（历史数据把天数存成 "3"）。</summary>
+    private static void ValidateValue(String key, String type, JsonElement value, FormField field)
+    {
+        switch (type)
+        {
+            case "number":
+            case "amount":
+                {
+                    var number = AsDecimal(value);
+                    if (number == null) throw new ApprovalException(4221, "字段必须是数字：" + key);
+                    if (type == "amount" && number < 0) throw new ApprovalException(4221, "金额不能为负数：" + key);
+                    if (field.Min != null && number < field.Min) throw new ApprovalException(4221, $"{field.Label}不能小于{field.Min}");
+                    if (field.Max != null && number > field.Max) throw new ApprovalException(4221, $"{field.Label}不能大于{field.Max}");
+                    break;
+                }
+            case "date":
+                if (value.ValueKind != JsonValueKind.String || !DateTime.TryParse(value.GetString(), out _))
+                    throw new ApprovalException(4221, "字段必须是日期：" + key);
+                break;
+            case "select":
+                {
+                    if (value.ValueKind == JsonValueKind.Array || value.ValueKind == JsonValueKind.Object)
+                        throw new ApprovalException(4221, "字段必须是单个选项：" + key);
+                    var text = Scalar(value);
+                    if (!field.Options.Any(option => String.Equals(option.Value, text, StringComparison.Ordinal)))
+                        throw new ApprovalException(4221, $"{field.Label}不在可选范围内");
+                    break;
+                }
+            case "multiSelect":
+                {
+                    if (value.ValueKind != JsonValueKind.Array)
+                        throw new ApprovalException(4221, "字段必须是选项数组：" + key);
+                    foreach (var item in value.EnumerateArray())
+                    {
+                        var text = Scalar(item);
+                        if (!field.Options.Any(option => String.Equals(option.Value, text, StringComparison.Ordinal)))
+                            throw new ApprovalException(4221, $"{field.Label}包含不可选的选项：{text}");
+                    }
+                    break;
+                }
+            case "user":
+            case "department":
+                if (value.ValueKind == JsonValueKind.Array) throw new ApprovalException(4221, "字段必须是单个编号：" + key);
+                if (AsDecimal(value) is not > 0) throw new ApprovalException(4221, "字段必须是有效编号：" + key);
+                break;
+            case "switch":
+                if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    throw new ApprovalException(4221, "字段必须是开关值：" + key);
+                break;
+            default:
+                if (value.ValueKind is JsonValueKind.Array or JsonValueKind.Object)
+                    throw new ApprovalException(4221, "字段必须是文本：" + key);
+                if (field.MaxLength > 0 && Scalar(value).Length > field.MaxLength)
+                    throw new ApprovalException(4221, $"{field.Label}不能超过{field.MaxLength}个字符");
+                break;
+        }
+    }
+
+    private static String Scalar(JsonElement value) => value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : value.ToString();
+
+    private static Decimal? AsDecimal(JsonElement value)
+    {
+        if (value.ValueKind == JsonValueKind.Number) return value.GetDecimal();
+        if (value.ValueKind == JsonValueKind.String &&
+            Decimal.TryParse(value.GetString(), NumberStyles.Number, CultureInfo.InvariantCulture, out var parsed))
+            return parsed;
+        return null;
     }
 
     /// <summary>字段键。结构不合法时返回空集，调用方再决定是否校验。</summary>
@@ -562,30 +823,93 @@ public static class FormSchema
         return String.Join(",", keys);
     }
 
-    /// <summary>字段键和显示名。</summary>
+    /// <summary>字段键和显示名。结构不合法时返回空集，不抛异常（调用方都是只读展示）。</summary>
     public static List<(String Key, String Label)> Labels(String? schema)
     {
-        var list = new List<(String, String)>();
-        if (schema.IsNullOrEmpty()) return list;
         try
         {
-            using var doc = JsonDocument.Parse(schema);
-            if (!doc.RootElement.TryGetProperty("fields", out var fields) || fields.ValueKind != JsonValueKind.Array)
-                return list;
-            foreach (var field in fields.EnumerateArray())
-            {
-                if (!field.TryGetProperty("key", out var keyNode)) continue;
-                var key = keyNode.GetString();
-                if (key.IsNullOrEmpty()) continue;
-                var label = field.TryGetProperty("label", out var labelNode) ? labelNode.GetString() : null;
-                list.Add((key, label.IsNullOrEmpty() ? key : label!));
-            }
+            return LabelsDetailed(schema).Select(field => (field.Key, field.Label)).ToList();
         }
         catch
         {
-            return list;
+            return [];
+        }
+    }
+
+    /// <summary>完整字段定义。结构不合法时返回空集（只读展示的场景不该因设计态脏数据而报错）。</summary>
+    public static List<FormField> LabelsDetailed(String? schema)
+    {
+        try
+        {
+            return Fields(schema);
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    /// <summary>需要参与必填校验的字段键：可见且未标只读的那些（只读字段由服务端回填，不该拦用户）。</summary>
+    public static HashSet<String> RequiredKeys(String? schema, IReadOnlyDictionary<String, String>? access)
+    {
+        var keys = new HashSet<String>(StringComparer.Ordinal);
+        foreach (var field in LabelsDetailed(schema))
+        {
+            if (!field.Required) continue;
+            if (access != null && access.TryGetValue(field.Key, out var mode) && mode is "readonly" or "hidden") continue;
+            keys.Add(field.Key);
         }
 
-        return list;
+        return keys;
     }
+}
+
+/// <summary>表单字段定义。schema 里的一项。</summary>
+public sealed class FormField
+{
+    /// <summary>字段键。表单值 JSON 的键名。</summary>
+    public String Key { get; set; } = "";
+
+    /// <summary>显示名。</summary>
+    public String Label { get; set; } = "";
+
+    /// <summary>字段类型，见 <see cref="FormSchema.Types"/>。</summary>
+    public String Type { get; set; } = "text";
+
+    /// <summary>是否必填。</summary>
+    public Boolean Required { get; set; }
+
+    /// <summary>是否参与关键字检索。</summary>
+    public Boolean Search { get; set; }
+
+    /// <summary>输入提示。</summary>
+    public String? Placeholder { get; set; }
+
+    /// <summary>字段说明。</summary>
+    public String? Hint { get; set; }
+
+    /// <summary>文本最大长度，0 表示不限。</summary>
+    public Int32 MaxLength { get; set; }
+
+    /// <summary>数字最小值。</summary>
+    public Decimal? Min { get; set; }
+
+    /// <summary>数字最大值。</summary>
+    public Decimal? Max { get; set; }
+
+    /// <summary>默认值，保留原始 JSON 文本以保住数字/布尔类型。</summary>
+    public String? Default { get; set; }
+
+    /// <summary>下拉与多选的选项。</summary>
+    public List<FieldOption> Options { get; set; } = [];
+}
+
+/// <summary>下拉选项。</summary>
+public sealed class FieldOption
+{
+    /// <summary>显示名。</summary>
+    public String Label { get; set; } = "";
+
+    /// <summary>提交值。</summary>
+    public String Value { get; set; } = "";
 }

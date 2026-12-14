@@ -16,8 +16,9 @@ builder.Services.AddControllers(options =>
 _ = typeof(LeaveRequest).Assembly;
 
 builder.Services.AddCube();
-// AddApproval 默认开启魔方内置多租户（Shadow 兼容期）：审批 12 张表按 TenantId 隔离，
+// AddApproval 默认开启魔方内置多租户：审批 12 张表按 TenantId 隔离，
 // 租户识别支持 X-Tenant 头 / ?tenantId= 查询串 / Cookie，管理后台（TenantId=0）看全量。
+// Cube 6.16 认证层 fail-closed：非系统角色必须携带租户标识并具备 TenantUser 绑定。
 // 不需要多租户时传 AddApproval(enableTenant: false)。
 builder.Services.AddApproval();
 

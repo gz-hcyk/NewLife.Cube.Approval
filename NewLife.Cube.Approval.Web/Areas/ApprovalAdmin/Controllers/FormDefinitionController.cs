@@ -16,7 +16,7 @@ namespace Approval.Web.Areas.ApprovalAdmin.Controllers;
 [DisplayName("表单定义")]
 [Menu(30, true, Icon = "edit", Mode = MenuModes.Admin | MenuModes.Tenant)]
 [ApprovalAdminArea]
-public class FormDefinitionController : EntityController<ApprovalFormDefinition>
+public class FormDefinitionController : ApprovalAdminEntityController<ApprovalFormDefinition>
 {
     static FormDefinitionController()
     {

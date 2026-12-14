@@ -63,8 +63,11 @@ public partial class ApprovalInstance
         var posted = FieldRules.ParseObject(args.Data);
         var startNode = graph.Nodes.FirstOrDefault(e => e.Type == "start")
             ?? throw new ApprovalException(4222, "流程没有开始节点");
-        FieldRules.GuardStart(posted, FieldRules.ForNode(graph, startNode.Key), FormSchema.Keys(schema));
+        var startRules = FieldRules.ForNode(graph, startNode.Key);
+        FieldRules.GuardStart(posted, startRules, FormSchema.Keys(schema));
+        // 先归一化（学生/辅导员由服务端回填），再按字段定义做必填与类型校验，避免服务端自己填的键被判缺失
         var data = NormalizeForm(posted.ToJsonString(), args.Proxy, subject.ID, out var counselorId);
+        FieldRules.Validate(schema, data, startRules);
         AttachPicks(data, args.AssigneePicks);
         if (needsCounselor)
         {
@@ -250,6 +253,63 @@ public partial class ApprovalInstance
         return FindById(result!.Id) ?? result;
     }
 
+    /// <summary>
+    /// 退回补正。审批人把单据退回发起人补充材料，本轮待办全部取消；
+    /// 发起人可在同一实例上重新提交，轮次加一，不新建平行单。
+    /// </summary>
+    public static ApprovalInstance Return(Int64 taskId, Int32 operatorUserId, String? comment, String requestId, Int32 instanceVersion, String? clientIp, String? data = null)
+    {
+        EnsureRequestId(requestId);
+        if (comment.IsNullOrEmpty()) throw new ApprovalException(4001, "退回意见必填");
+        ApprovalFieldValue.EnsureReady();
+        ApprovalInstance? result = null;
+        ApprovalTask? delegated = null;
+        Run(() =>
+        {
+            var task = ApprovalTask.FindById(taskId) ?? throw new ApprovalException(4041, "任务不存在");
+            var inst = FindById(task.InstanceId) ?? throw new ApprovalException(4041, "审批单不存在");
+            EnsureTenant(task);
+            EnsureTenant(inst);
+            if (OwnedReplay(inst, requestId, operatorUserId) is { } replayReturn)
+            {
+                result = replayReturn;
+                return;
+            }
+
+            EnsureHandle(task, inst, operatorUserId, instanceVersion);
+            if (task.Kind != TaskKind.Approve) throw new ApprovalException(4091, "只有审批任务可以退回补正");
+            var op = Operator(operatorUserId);
+            ClaimInstance(inst);
+            var now = DateTime.Now;
+            ApplyHandleData(inst, task.NodeKey, data, now, op);
+            var claimed = ApprovalTask.Update(
+                ["Status", "HandleTime", "Comment", "UpdateTime"],
+                [TaskStatus.Returned, now, comment, now],
+                ["Id", "Status"],
+                [task.Id, TaskStatus.Pending]);
+            if (claimed != 1) throw new ApprovalException(4092, "该任务已由他人处理");
+
+            ClearTaskCache();
+            CancelPending(inst.Id, 0, "单据已退回补正", now);
+
+            var before = inst.Status;
+            inst.Status = InstanceStatus.Supplement;
+            inst.CurrentNodes = "";
+            inst.EndTime = DateTime.MinValue;
+            inst.LastActionTime = now;
+            inst.Update();
+            var node = ApprovalNode.FindAllByProcessVersionId(inst.ProcessVersionId).FirstOrDefault(e => e.NodeKey == task.NodeKey);
+            if (task.AssigneeId != op.ID) delegated = task;
+            var note = $"已退回补正：{UserDisplay.Name(inst.UserId)}。{MarkAgent(comment, task, op)}";
+            WriteHistory(inst, task, node, "return", "退回补正", note, before, inst.Status, requestId, clientIp, op, now);
+            result = inst;
+        });
+        // 跨库写不可随本事务回滚的动作放在提交之后：先扣委托次数，再通知业务宿主
+        if (delegated != null) ConsumeQuietly(delegated, operatorUserId);
+        ApprovalHost.Notify(result!.Id);
+        return FindById(result!.Id) ?? result;
+    }
+
     /// <summary>转办给另一名启用用户。原待办变为已转办，接任人收到同一节点的新待办。</summary>
     public static ApprovalInstance Transfer(Int64 taskId, Int32 operatorUserId, Int32 targetUserId, String? comment, String requestId, Int32 instanceVersion, String? clientIp)
     {
@@ -343,7 +403,49 @@ public partial class ApprovalInstance
     }
 
     /// <summary>
-    /// 撤回后的重新提交。轮次加一，仍走这张单当初绑定的流程版本，不跟随后来发布的新版本。
+    /// 发起人终止。撤回后的草稿、审批中、待补充都可以终止，单据进入已终止；
+    /// 本轮待办全部取消。代发起时只有发起人（代发人）可以终止。
+    /// </summary>
+    public static ApprovalInstance Cancel(Int64 instanceId, Int32 operatorUserId, String? reason, String requestId, Int32 instanceVersion, String? clientIp)
+    {
+        EnsureRequestId(requestId);
+        ApprovalInstance? result = null;
+        Run(() =>
+        {
+            var inst = FindById(instanceId) ?? throw new ApprovalException(4041, "审批单不存在");
+            EnsureTenant(inst);
+            if (OwnedReplay(inst, requestId, operatorUserId) is { } replayCancel)
+            {
+                result = replayCancel;
+                return;
+            }
+
+            if (inst.UserId != operatorUserId) throw new ApprovalException(4031, "只有发起人可以终止");
+            if (inst.Status is not (InstanceStatus.Draft or InstanceStatus.Running or InstanceStatus.Supplement))
+                throw new ApprovalException(4091, "当前状态不允许终止");
+            if (instanceVersion > 0 && inst.Version != instanceVersion)
+                throw new ApprovalException(4093, "单据已变化，请刷新后重试");
+
+            var op = Operator(operatorUserId);
+            ClaimInstance(inst);
+            var now = DateTime.Now;
+            CancelPending(inst.Id, 0, "发起人已终止", now);
+
+            var before = inst.Status;
+            inst.Status = InstanceStatus.Canceled;
+            inst.CurrentNodes = "";
+            inst.EndTime = now;
+            inst.LastActionTime = now;
+            inst.Update();
+            WriteHistory(inst, null, null, "cancel", "终止", reason, before, inst.Status, requestId, clientIp, op, now);
+            result = inst;
+        });
+        ApprovalHost.Notify(result!.Id);
+        return FindById(result!.Id) ?? result;
+    }
+
+    /// <summary>
+    /// 撤回或退回补正后的重新提交。轮次加一，仍走这张单当初绑定的流程版本，不跟随后来发布的新版本。
     /// 代发起时只有发起人可以重提，学生字段仍必须是业务主体。
     /// </summary>
     public static ApprovalInstance Resubmit(Int64 instanceId, Int32 operatorUserId, String? data, String requestId, Int32 instanceVersion, String? clientIp, String? assigneePicks = null)
@@ -362,7 +464,8 @@ public partial class ApprovalInstance
             }
 
             if (inst.UserId != operatorUserId) throw new ApprovalException(4031, "只有发起人可以重新提交");
-            if (inst.Status != InstanceStatus.Draft) throw new ApprovalException(4091, "只有撤回后的草稿可以重新提交");
+            if (inst.Status != InstanceStatus.Draft && inst.Status != InstanceStatus.Supplement)
+                throw new ApprovalException(4091, "只有撤回或退回补正的单据可以重新提交");
             if (instanceVersion > 0 && inst.Version != instanceVersion)
                 throw new ApprovalException(4093, "单据已变化，请刷新后重试");
 
@@ -378,8 +481,10 @@ public partial class ApprovalInstance
                 ?? throw new ApprovalException(4222, "流程没有开始节点");
             var current = FieldRules.ParseObject(ApprovalFormData.FindById(inst.Id)?.Data);
             var posted = data.IsNullOrEmpty() ? null : FieldRules.ParseObject(data);
-            var merged = FieldRules.Merge(current, posted, FieldRules.ForNode(graph, startNode.Key), FormSchema.Keys(schema), inst.SubjectUserId);
+            var startRules = FieldRules.ForNode(graph, startNode.Key);
+            var merged = FieldRules.Merge(current, posted, startRules, FormSchema.Keys(schema), inst.SubjectUserId);
             var normalized = NormalizeForm(merged.ToJsonString(), inst.ProxyUserId > 0, inst.SubjectUserId, out var counselorId);
+            FieldRules.Validate(schema, normalized, startRules);
             AttachPicks(normalized, assigneePicks);
             if (nodes.Any(e => e.AssigneeType == "subjectCounselor"))
             {
@@ -969,7 +1074,10 @@ public partial class ApprovalInstance
         var graph = FlowGraph.Parse(version.Definition);
         var schema = SchemaOf(inst.FormVersionId);
         var current = FieldRules.ParseObject(ApprovalFormData.FindById(inst.Id)?.Data);
-        var merged = FieldRules.Merge(current, FieldRules.ParseObject(data), FieldRules.ForNode(graph, nodeKey), FormSchema.Keys(schema), inst.SubjectUserId);
+        var rules = FieldRules.ForNode(graph, nodeKey);
+        var merged = FieldRules.Merge(current, FieldRules.ParseObject(data), rules, FormSchema.Keys(schema), inst.SubjectUserId);
+        // 办理侧只校验本节点可编辑的必填字段：其余字段属别的节点，不该因为此节点没填而被拦
+        FieldRules.Validate(schema, merged, rules);
         SaveForm(inst, merged, op, now);
     }
 
@@ -1187,8 +1295,11 @@ public partial class ApprovalInstance
     private static String NextNo(DateTime now)
     {
         var prefix = "SP" + now.ToString("yyyyMMdd");
-        var count = FindCount(_.No.StartsWith(prefix));
-        return prefix + (count + 1).ToString("0000");
+        // 不能用当日条数推算：历史单据被清理后条数会小于最大编号，复算出的编号与现存单据冲突。
+        var last = FindAll(_.No.StartsWith(prefix), _.No.Desc(), "No", 0, 1).FirstOrDefault()?.No;
+        var seq = 1;
+        if (!last.IsNullOrEmpty() && last!.Length > prefix.Length && Int32.TryParse(last[prefix.Length..], out var n) && n > 0) seq = n + 1;
+        return prefix + seq.ToString("0000");
     }
 
     private static String Display(User user) => UserDisplay.Name(user);

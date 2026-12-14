@@ -13,7 +13,7 @@ namespace Approval.Web.Areas.ApprovalAdmin.Controllers;
 [DisplayName("流程定义")]
 [Menu(20, true, Icon = "share", Mode = MenuModes.Admin | MenuModes.Tenant)]
 [ApprovalAdminArea]
-public class ProcessController : EntityController<ApprovalProcess>
+public class ProcessController : ApprovalAdminEntityController<ApprovalProcess>
 {
     static ProcessController()
     {
@@ -54,7 +54,13 @@ public class ProcessController : EntityController<ApprovalProcess>
                 readOnly = false,
                 publishedVersion = process.PublishedVersion,
                 definition,
-                formFields = FormSchema.Labels(schema).Select(field => new { key = field.Key, label = field.Label }),
+                formFields = FormSchema.LabelsDetailed(schema).Select(field => new
+                {
+                    key = field.Key,
+                    label = field.Label,
+                    type = field.Type,
+                    options = field.Options.Select(option => new { label = option.Label, value = option.Value }),
+                }),
                 users = XCode.Membership.User.FindAll().Where(user => user != null && user.Enable).Select(user => new
                 {
                     id = user.ID,

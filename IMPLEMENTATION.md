@@ -454,3 +454,35 @@ README 与本文同步：现行权限位模型、13 张表/6 处双可见菜单�
 - SQLite 并发下第二个写事务仍可能吃 BUSY_SNAPSHOT 裸 500（BusyTimeout 已缓解，属环境特性；多写库下表现为干净的 4093）。
 - `NextNo` 计数式编号并发同号时靠唯一索引兜底，输家收到 500 而非可重试业务码。
 - 审批模块前端 i18n 覆盖率 0、暗色主题下流程图硬编码亮色。
+
+## 第 17 轮：退回补正与发起人终止
+
+日期：2026-11-15。免学费接入前的引擎切片。宿主业务基线要求「审批驳回 → 补正 → 待补充（沿用原单）」与「审批驳回 → 终止 → 已撤销」，而引擎原有 `Reject` 是终态、`Resubmit` 只接受撤回后的草稿。本轮不改驳回语义，另加两个动作，并给宿主留发布校验入口。版本升到 1.2.0。
+
+### 状态与任务
+
+1. `InstanceStatus.Supplement = 6`（待补充）：退回补正后的中间态，可重提也可终止。`Terminated = 5` 是既有枚举，本轮未改语义、未使用。
+2. `TaskStatus.Returned = 6`（已退回）：被退回的那条审批任务，进 `Done`，不再进 `Inbox`。
+3. `ApprovalTask.Done` 的终态集合加入 `Returned`；`RuntimeController.Drafts` 的筛选从 `Draft` 扩展为 `Draft or Supplement`，发起人能在草稿列表看到待补充单据。
+
+### 运行时
+
+4. **`ApprovalInstance.Return`**：请求号/意见必填（4001），只有 `TaskKind.Approve` 可以退回（4001/4091），租户、任务归属、实例状态与乐观锁沿用 `EnsureHandle`（4031/4091/4092/4093）。事务内先认领实例、按当前节点字段权限合并表单，再条件更新任务为 `Returned`，取消本轮其余待办，实例置 `Supplement`、清空 `CurrentNodes`、清空 `EndTime`，历史动作 `return` / 「退回补正」。代办办理时提交后扣减委托次数；提交后统一 `ApprovalHost.Notify`。
+5. **`ApprovalInstance.Cancel`**：只有发起人（`inst.UserId`）可以终止（4031）；`Draft`、`Running`、`Supplement` 可终止，其余状态 4091；版本过期 4093。事务内取消待办、实例置 `Canceled`、写 `EndTime`，历史动作 `cancel` / 「终止」。提交后通知宿主。
+6. **`Resubmit` 放宽**：状态从只允许 `Draft` 改为 `Draft or Supplement`。仍是同一实例、轮次加一、`ProcessVersionId` 不变；历史 `resubmit` 的 `FromStatus` 现在可能是 0 或 6。
+7. **Web 接口**：`POST /api/Approval/Runtime/Return`（复用 `HandleInput`，任务编号字符串）与 `POST /api/Approval/Runtime/Cancel`（新增 `CancelInput`，实例编号字符串）。两者都在办理类端点里，只校验登录，数据边界仍在实体层。
+
+### 发布校验钩子
+
+8. `ApprovalProcess.Validating`（`Func<ApprovalProcess, String, String?>?`）在 `graph.Validate()` 之后、绑定表单版本之前执行；任一订阅者返回非空字符串即抛 4221，发布事务不开始，`PublishedVersionId` 保持不变。多个订阅者按注册顺序执行，第一个失败即停。宿主用它校验平台强制节点、必填办理人等业务约束，不必改引擎。
+
+### 测试
+
+`Round17Tests` 5 个：会签退回进待补充并取消另一待办（含历史、宿主通知、重放不重复通知、`Done` 可见、同一实例重提轮次加一）；退回的办理人/意见/抄送任务/版本四类拒绝；终止覆盖审批中、待补充、撤回草稿，非发起人 4031、已通过 4091、终态不能重提；已驳回不能重提而撤回草稿可以；发布钩子拦截 4221 且取消订阅后正常发布。`HttpRuntimeTests` 新增 1 个全链路用例：Start → Return → `Drafts`/`Done` → 同一实例 `Resubmit` → 陌生人 `Return` 4031 → `Cancel`。全量 `dotnet test` 66 个，0 失败。
+
+### 边界与未做
+
+- 驳回仍是终态，不自动进入待补充；退不退回由审批人显式选择。
+- 退回不新建实例，也不切换流程版本；补正内容的字段权限按开始节点计算。
+- `ResolveAssignees` 对用户/角色/部门仍不做租户过滤（第 16 轮已知项），留给宿主接入阶段统一收口。
+- 本轮只动引擎与测试，未接宿主：Approval.db、学生→魔方用户桥、组织模型、业务状态映射和平台模板校验在后续切片。

@@ -9,6 +9,8 @@ using System.Text.Json.Nodes;
 using Approval.Data.Entities;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
+using NewLife.Cube;
 using XCode.Membership;
 
 namespace Approval.Tests;
@@ -406,8 +408,7 @@ public class HttpRuntimeTests
 
         await using var factory = new ApprovalApiFactory(_world);
         using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false });
-        _ = await Login(client, owner.Name, "pass1234");
-        GrantFull(role);
+        // 办理类端点只校验登录，无需授权；这里刻意不授监控位，验证隐藏字段对发起人仍然脱敏
         var ownerToken = await Login(client, owner.Name, "pass1234");
         var approverToken = await Login(client, approver.Name, "pass1234");
         var strangerToken = await Login(client, stranger.Name, "pass1234");
@@ -508,6 +509,95 @@ public class HttpRuntimeTests
         Assert.Equal("学工", affair["name"]!.GetValue<String>());
         Assert.Contains(affair["forms"]!.AsArray(), f => f!["code"]!.GetValue<String>() == "leave");
         Assert.Contains(affair["processes"]!.AsArray(), f => f!["code"]!.GetValue<String>() == "leave");
+    }
+
+    /// <summary>退回补正、待补充重提、发起人终止走 HTTP 全链路：办理类端点只校验登录。</summary>
+    [Fact]
+    public async Task Return_resubmit_and_cancel_over_http()
+    {
+        var mark = Guid.NewGuid().ToString("N")[..8];
+        var role = Role.Add("审批退回-" + mark, false, "HTTP 退回");
+        var student = User.Add("r17-stu-" + mark, "pass1234", role.ID, "学生乙");
+        var counselor = User.Add("r17-coa-" + mark, "pass1234", role.ID, "该生辅导员");
+        var stranger = User.Add("r17-str-" + mark, "pass1234", role.ID, "旁观者");
+        foreach (var user in new[] { student, counselor, stranger })
+        {
+            user.Enable = true;
+            user.Update();
+        }
+
+        var process = Publish(mark);
+        await using var factory = new ApprovalApiFactory(_world);
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false });
+        // 首登触发菜单扫描；不授权也能办理，边界在实体层
+        var studentToken = await Login(client, student.Name, "pass1234");
+
+        var started = Ok(await Send(client, HttpMethod.Post, "/api/Approval/Runtime/Start", studentToken, new
+        {
+            processId = process.Id,
+            proxy = false,
+            data = Form(student.ID, counselor.ID),
+            requestId = "r17-start-" + mark,
+        }));
+        var instanceId = started["instanceId"]!.GetValue<String>();
+        var task = Pending(started).Single();
+
+        var counselorToken = await Login(client, counselor.Name, "pass1234");
+        var returned = Ok(await Send(client, HttpMethod.Post, "/api/Approval/Runtime/Return", counselorToken, new
+        {
+            taskId = task["id"]!.GetValue<String>(),
+            comment = "请补交证明",
+            requestId = "r17-return-" + mark,
+            instanceVersion = started["version"]!.GetValue<Int32>(),
+        }));
+        Assert.Equal(6, returned["status"]!.GetValue<Int32>());
+        Assert.Contains(returned["history"]!.AsArray(), h =>
+            h!["action"]!.GetValue<String>() == "return"
+            && h["comment"]!.GetValue<String>().Contains("请补交证明"));
+
+        // 待补充出现在发起人的草稿列表和办理人的已办里
+        var drafts = Ok(await Get(client, "/api/Approval/Runtime/Drafts", studentToken)).AsArray();
+        var draft = drafts.Single(d => d!["instanceId"]!.GetValue<String>() == instanceId);
+        Assert.Equal(6, draft["status"]!.GetValue<Int32>());
+        var done = Ok(await Get(client, "/api/Approval/Runtime/Done", counselorToken)).AsArray();
+        Assert.Contains(done, t =>
+            t!["id"]!.GetValue<String>() == task["id"]!.GetValue<String>()
+            && t["status"]!.GetValue<Int32>() == 6);
+
+        // 待补充在原单上重提：同一实例编号，轮次加一，重新进入审批中
+        var resubmitted = Ok(await Send(client, HttpMethod.Post, "/api/Approval/Runtime/Resubmit", studentToken, new
+        {
+            instanceId,
+            requestId = "r17-resubmit-" + mark,
+            instanceVersion = returned["version"]!.GetValue<Int32>(),
+        }));
+        Assert.Equal(instanceId, resubmitted["instanceId"]!.GetValue<String>());
+        Assert.Equal(1, resubmitted["status"]!.GetValue<Int32>());
+        Assert.Equal(2, resubmitted["round"]!.GetValue<Int32>());
+        var again = Pending(resubmitted).Single();
+        drafts = Ok(await Get(client, "/api/Approval/Runtime/Drafts", studentToken)).AsArray();
+        Assert.DoesNotContain(drafts, d => d!["instanceId"]!.GetValue<String>() == instanceId);
+
+        // 非办理人退回被实体层 4031 拒绝
+        var strangerToken = await Login(client, stranger.Name, "pass1234");
+        var stolen = await Send(client, HttpMethod.Post, "/api/Approval/Runtime/Return", strangerToken, new
+        {
+            taskId = again["id"]!.GetValue<String>(),
+            comment = "越权",
+            requestId = "r17-stolen-" + mark,
+            instanceVersion = resubmitted["version"]!.GetValue<Int32>(),
+        });
+        Assert.Equal(4031, stolen["code"]!.GetValue<Int32>());
+
+        // 发起人终止：待办取消，单据进入已取消
+        var canceled = Ok(await Send(client, HttpMethod.Post, "/api/Approval/Runtime/Cancel", studentToken, new
+        {
+            instanceId,
+            reason = "不办了",
+            requestId = "r17-cancel-" + mark,
+            instanceVersion = resubmitted["version"]!.GetValue<Int32>(),
+        }));
+        Assert.Equal(4, canceled["status"]!.GetValue<Int32>());
     }
 
     /// <summary>取控制器上全部授权特性声明的权限位（菜单权限即由这些特性生成，查特性比查菜单行确定）。</summary>
@@ -671,6 +761,18 @@ public class HttpRuntimeTests
         private readonly ApprovalWorld _world;
 
         public ApprovalApiFactory(ApprovalWorld world) => _world = world;
+
+        protected override IHost CreateHost(IHostBuilder builder)
+        {
+            var host = base.CreateHost(builder);
+
+            // 这些用例按单租户语义编写：请求只带 Bearer，不带 X-Tenant/Cookie。
+            // Cube 6.16 认证层对无租户标识的非系统用户 fail-closed（403 无权限访问当前租户），
+            // 示例宿主默认开启多租户，这里切回 AddApproval(enableTenant:false) 对应的单租户模式。
+            CubeSetting.Current.EnableTenant = false;
+
+            return host;
+        }
 
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {

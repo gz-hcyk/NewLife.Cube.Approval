@@ -434,3 +434,8 @@ Data/
 *.db
 *.db-shm
 *.db-wal
+
+# 本仓库本地工作目录与构建残留
+.workbuddy/
+.build/
+objnet10check 2/

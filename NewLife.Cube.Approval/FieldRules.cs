@@ -22,23 +22,51 @@ public static class FieldRules
     }
 
     /// <summary>给界面用的字段清单。隐藏字段也返回，由调用方不展示。</summary>
-    public static IList<FieldView> Views(String? schema, FlowNode? node)
+    /// <remarks>第 18 轮起带上字段类型与校验元数据，前端按 type 渲染对应控件；旧结构没有 type 时为 text。</remarks>
+    public static IList<FieldView> Views(String? schema, FlowNode? node) =>
+        Views(schema, node, null);
+
+    /// <summary>给界面用的字段清单，可附加已保存的表单值。</summary>
+    public static IList<FieldView> Views(String? schema, FlowNode? node, String? data)
+    {
+        var rules = ForNode(node);
+        var values = data.IsNullOrEmpty() ? null : ParseObject(data);
+
+        return FormSchema.LabelsDetailed(schema).Select(field =>
+        {
+            var view = new FieldView
+            {
+                Key = field.Key,
+                Label = field.Label,
+                Type = field.Type,
+                Required = field.Required,
+                Search = field.Search,
+                Placeholder = field.Placeholder,
+                Hint = field.Hint,
+                MaxLength = field.MaxLength,
+                Min = field.Min,
+                Max = field.Max,
+                Options = field.Options.Select(option => new OptionView { Label = option.Label, Value = option.Value }).ToList(),
+                Access = rules.TryGetValue(field.Key, out var access) ? access : "editable",
+            };
+
+            if (field.Default != null) view.Default = JsonNode.Parse(field.Default);
+            if (values != null && values.TryGetPropertyValue(field.Key, out var saved)) view.Value = saved?.DeepClone();
+            return view;
+        }).ToList();
+    }
+
+    /// <summary>某个节点的字段权限表。</summary>
+    private static Dictionary<String, String> ForNode(FlowNode? node)
     {
         var rules = new Dictionary<String, String>(StringComparer.Ordinal);
-        if (node != null)
+        if (node == null) return rules;
+        foreach (var field in node.Fields)
         {
-            foreach (var field in node.Fields)
-            {
-                if (!field.Key.IsNullOrEmpty()) rules[field.Key] = field.Access;
-            }
+            if (!field.Key.IsNullOrEmpty()) rules[field.Key] = field.Access;
         }
 
-        return FormSchema.Labels(schema).Select(field => new FieldView
-        {
-            Key = field.Key,
-            Label = field.Label,
-            Access = rules.TryGetValue(field.Key, out var access) ? access : "editable",
-        }).ToList();
+        return rules;
     }
 
     /// <summary>解析表单对象。空串当成空对象。</summary>
@@ -72,6 +100,14 @@ public static class FieldRules
             if (access == "readonly" && key != "studentUserId")
                 throw new ApprovalException(4221, "只读字段不可修改：" + key);
         }
+    }
+
+    /// <summary>按字段定义做必填和类型校验。access 为当前节点字段权限，用来判断哪些必填字段真的需要用户填。</summary>
+    public static void Validate(String? schema, JsonObject data, IReadOnlyDictionary<String, String>? rules)
+    {
+        var fields = FormSchema.LabelsDetailed(schema);
+        if (fields.Count == 0) return;
+        FormSchema.ValidateValues(data, fields, FormSchema.RequiredKeys(schema, rules));
     }
 
     /// <summary>
@@ -139,4 +175,47 @@ public sealed class FieldView
 
     /// <summary>editable、readonly 或 hidden。</summary>
     public String Access { get; set; } = "editable";
+
+    /// <summary>字段类型。旧结构没有 type 时为 text。</summary>
+    public String Type { get; set; } = "text";
+
+    /// <summary>是否必填。</summary>
+    public Boolean Required { get; set; }
+
+    /// <summary>是否参与关键字检索。</summary>
+    public Boolean Search { get; set; }
+
+    /// <summary>输入提示。</summary>
+    public String? Placeholder { get; set; }
+
+    /// <summary>字段说明。</summary>
+    public String? Hint { get; set; }
+
+    /// <summary>文本最大长度，0 表示不限。</summary>
+    public Int32 MaxLength { get; set; }
+
+    /// <summary>数字最小值。</summary>
+    public Decimal? Min { get; set; }
+
+    /// <summary>数字最大值。</summary>
+    public Decimal? Max { get; set; }
+
+    /// <summary>下拉与多选的选项。</summary>
+    public List<OptionView> Options { get; set; } = [];
+
+    /// <summary>默认值。</summary>
+    public JsonNode? Default { get; set; }
+
+    /// <summary>已保存的表单值。</summary>
+    public JsonNode? Value { get; set; }
+}
+
+/// <summary>下拉选项的界面形态。</summary>
+public sealed class OptionView
+{
+    /// <summary>显示名。</summary>
+    public String Label { get; set; } = "";
+
+    /// <summary>提交值。</summary>
+    public String Value { get; set; } = "";
 }

@@ -99,13 +99,35 @@
           <template v-if="edgeFromExclusive">
             <t-form-item label="默认出线"><t-checkbox v-model="selectedEdge.isDefault">其他条件都不成立时走这条</t-checkbox></t-form-item>
             <template v-if="!selectedEdge.isDefault">
-              <t-form-item label="表单字段">
-                <t-select v-model="selectedEdge.field" :options="fieldOptions" placeholder="选择流程表单字段" />
+              <t-form-item label="条件写法">
+                <t-radio-group v-model="selectedEdge.logic" @change="onLogicChange">
+                  <t-radio value="single">单条件</t-radio>
+                  <t-radio value="and">全部满足（且）</t-radio>
+                  <t-radio value="or">任一满足（或）</t-radio>
+                </t-radio-group>
               </t-form-item>
-              <t-form-item label="比较"><t-select v-model="selectedEdge.op" :options="opOptions" /></t-form-item>
-              <t-form-item label="比较值">
-                <t-input v-model="selectedEdge.value" :placeholder="selectedEdge.op === 'in' ? '多个值用逗号分隔' : '例如 3 或 病假'" />
-              </t-form-item>
+              <template v-if="selectedEdge.logic === 'single'">
+                <t-form-item label="表单字段">
+                  <t-select v-model="selectedEdge.field" :options="fieldOptions" placeholder="选择流程表单字段" />
+                </t-form-item>
+                <t-form-item label="比较"><t-select v-model="selectedEdge.op" :options="opOptions" /></t-form-item>
+                <t-form-item label="比较值">
+                  <t-input v-model="selectedEdge.value" :placeholder="selectedEdge.op === 'in' ? '多个值用逗号分隔' : '例如 3 或 病假'" />
+                </t-form-item>
+              </template>
+              <template v-else>
+                <t-form-item label="子条件">
+                  <div class="cond-list">
+                    <div v-for="(item, index) in selectedEdge.items" :key="index" class="cond-line">
+                      <t-select v-model="item.field" :options="fieldOptions" placeholder="字段" class="cond-field" />
+                      <t-select v-model="item.op" :options="opOptions" class="cond-op" />
+                      <t-input v-model="item.value" :placeholder="item.op === 'in' ? '逗号分隔' : '比较值'" class="cond-value" />
+                      <button type="button" class="text-btn danger" @click="removeItem(index)">移除</button>
+                    </div>
+                    <t-button size="small" variant="outline" @click="addItem">添加子条件</t-button>
+                  </div>
+                </t-form-item>
+              </template>
               <t-form-item label="优先级"><t-input v-model="selectedEdge.priority" /></t-form-item>
             </template>
             <p class="hint" data-edge-label>连线上显示：{{ edgePreview || '（未写条件）' }}</p>
@@ -137,16 +159,27 @@ interface FormField { key: string; label: string }
 interface FieldRule { key: string; access: string }
 interface AssigneeRow { type: string; userIds: number[]; roleIds: number[]; level: string; departmentId?: number; field: string }
 interface NodeRow { key: string; type: string; name: string; mode: string; assignee: AssigneeRow; fields: FieldRule[] }
-interface EdgeRow { key: string; from: string; to: string; sort: number; isDefault: boolean; priority: string; field: string; op: string; value: string }
+/** 组合条件的一个子项。设计页只做单层 and/or，嵌套由服务端允许但界面不暴露，避免图例过长。 */
+interface ConditionItem { field: string; op: string; value: string }
+interface EdgeRow {
+  key: string; from: string; to: string; sort: number; isDefault: boolean; priority: string;
+  /** single：单条件；and/or：多子条件。 */
+  logic: string;
+  field: string; op: string; value: string;
+  items: ConditionItem[];
+}
 interface CategoryGroup { name: string; processes?: { code: string }[] }
 interface RawNode {
   key: string; type: string; name: string; mode?: string;
   assignee?: { type?: string; userIds?: number[]; roleIds?: number[]; level?: number; departmentId?: number; field?: string };
   fields?: { key: string; access: string }[];
 }
+interface RawCondition {
+  logic?: string; field?: string; var?: string; op?: string; value?: unknown; items?: RawCondition[];
+}
 interface RawEdge {
   key?: string; from: string; to: string; sort?: number; default?: boolean; priority?: number;
-  condition?: { field?: string; op?: string; value?: string | number };
+  condition?: RawCondition;
 }
 interface DesignBody {
   id: number; name: string; definition?: string; publishedVersion?: number;
@@ -262,6 +295,39 @@ function nextKey(prefix: string) {
 function makeNode(type: string, name: string): NodeRow {
   return { key: nextKey(type === 'start' ? 's' : 'n'), type, name, mode: 'any', assignee: blankAssignee(), fields: withFields() };
 }
+function blankEdge(from: string, to: string, extra: Partial<EdgeRow> = {}): EdgeRow {
+  return {
+    key: nextKey('e'),
+    from,
+    to,
+    sort: edges.value.length + 1,
+    isDefault: false,
+    priority: '0',
+    logic: 'single',
+    field: '',
+    op: 'eq',
+    value: '',
+    items: [],
+    ...extra,
+  };
+}
+/** 切换条件写法时补齐默认子项，避免「且/或」下编辑器空着无从入手。 */
+function onLogicChange(value: unknown) {
+  const edge = selectedEdge.value;
+  if (!edge) return;
+  const logic = String(value || 'single');
+  edge.logic = logic;
+  if (logic !== 'single' && !edge.items.length) {
+    edge.items.push({ field: edge.field || '', op: edge.op || 'eq', value: edge.value || '' });
+    edge.items.push({ field: '', op: 'eq', value: '' });
+  }
+}
+function addItem() {
+  selectedEdge.value?.items.push({ field: '', op: 'eq', value: '' });
+}
+function removeItem(index: number) {
+  selectedEdge.value?.items.splice(index, 1);
+}
 
 async function unwrap<T>(pending: Promise<ApiEnvelope<T>>) {
   const body = await pending;
@@ -303,17 +369,30 @@ function loadGraph(definition: string) {
     },
     fields: withFields(node.fields),
   }));
-  edges.value = (parsed.edges || []).map((edge, index) => ({
-    key: edge.key || `e${index + 1}`,
-    from: edge.from,
-    to: edge.to,
-    sort: edge.sort || index + 1,
-    isDefault: !!edge.default,
-    priority: String(edge.priority || 0),
-    field: edge.condition?.field || '',
-    op: normalizeOp(edge.condition?.op),
-    value: storedValue(edge.condition?.value),
-  }));
+  edges.value = (parsed.edges || []).map((edge, index) => {
+    const condition = edge.condition;
+    const logic = (condition?.logic || '').toLowerCase();
+    const combined = logic === 'and' || logic === 'or';
+    return {
+      key: edge.key || `e${index + 1}`,
+      from: edge.from,
+      to: edge.to,
+      sort: edge.sort || index + 1,
+      isDefault: !!edge.default,
+      priority: String(edge.priority || 0),
+      logic: combined ? logic : 'single',
+      field: condition?.field || '',
+      op: normalizeOp(condition?.op),
+      value: combined ? '' : storedValue(condition?.value),
+      items: combined
+        ? (condition?.items || []).map((item) => ({
+            field: item.field || '',
+            op: normalizeOp(item.op),
+            value: storedValue(item.value),
+          }))
+        : [],
+    };
+  });
   selectedKey.value = '';
   edgeKey.value = '';
   nodeEditorOpen.value = false;
@@ -381,16 +460,16 @@ function addExclusive() {
   const end = nodes.value.find((item) => item.type === 'end');
   nodes.value.push(node);
   const target = end?.key || node.key;
-  edges.value.push({ key: nextKey('e'), from: node.key, to: target, sort: 1, isDefault: false, priority: '1', field: 'days', op: 'ge', value: '3' });
-  edges.value.push({ key: nextKey('e'), from: node.key, to: target, sort: 2, isDefault: true, priority: '9', field: '', op: 'eq', value: '' });
+  edges.value.push(blankEdge(node.key, target, { sort: 1, priority: '1', field: 'days', op: 'ge', value: '3' }));
+  edges.value.push(blankEdge(node.key, target, { sort: 2, priority: '9', isDefault: true }));
   select(node.key);
 }
 function addParallel() {
   const split = makeNode('parallel', '并行分支');
   const join = makeNode('parallel', '并行汇聚');
   nodes.value.push(split, join);
-  edges.value.push({ key: nextKey('e'), from: split.key, to: join.key, sort: 1, isDefault: false, priority: '0', field: '', op: 'eq', value: '' });
-  edges.value.push({ key: nextKey('e'), from: split.key, to: join.key, sort: 2, isDefault: false, priority: '0', field: '', op: 'eq', value: '' });
+  edges.value.push(blankEdge(split.key, join.key, { sort: 1 }));
+  edges.value.push(blankEdge(split.key, join.key, { sort: 2 }));
   select(split.key);
 }
 function move(key: string, step: number) {
@@ -413,7 +492,7 @@ function removeNode(key: string) {
 function addEdge() {
   const from = nodes.value[0]?.key || '';
   const to = nodes.value[1]?.key || from;
-  const edge = { key: nextKey('e'), from, to, sort: edges.value.length + 1, isDefault: false, priority: '0', field: '', op: 'eq', value: '' };
+  const edge = blankEdge(from, to);
   edges.value.push(edge);
   openEdge(edge.key);
 }
@@ -433,9 +512,10 @@ function storedValue(value: unknown) {
   if (Array.isArray(value)) return value.map((item) => (item == null ? '' : String(item))).join(',');
   return value == null ? '' : String(value);
 }
-function conditionValue(edge: EdgeRow) {
-  const text = edge.value.trim();
-  if (edge.op === 'in') {
+/** 把输入框里的文本转成运行时认的值：数字保持数字，「属于」拆成数组。 */
+function conditionValue(op: string, text: string) {
+  const trimmed = text.trim();
+  if (op === 'in') {
     if (text.startsWith('[')) {
       try {
         const parsed = JSON.parse(text) as unknown;
@@ -449,10 +529,24 @@ function conditionValue(edge: EdgeRow) {
       return !Number.isNaN(number) && String(number) === part ? number : part;
     });
   }
-  if (text === '') return '';
-  const number = Number(text);
-  return !Number.isNaN(number) && String(number) === text ? number : text;
+  if (trimmed === '') return '';
+  const number = Number(trimmed);
+  return !Number.isNaN(number) && String(number) === trimmed ? number : trimmed;
 }
+
+/** 单条件与组合条件统一出口。组合里丢掉没选字段的空子项。 */
+function conditionPayload(edge: EdgeRow): Record<string, unknown> | undefined {
+  if (edge.logic === 'and' || edge.logic === 'or') {
+    const items = edge.items
+      .filter((item) => item.field)
+      .map((item) => ({ field: item.field, op: item.op || 'eq', value: conditionValue(item.op || 'eq', item.value) }));
+    if (!items.length) return undefined;
+    return items.length === 1 ? items[0] : { logic: edge.logic, items };
+  }
+  if (!edge.field) return undefined;
+  return { field: edge.field, op: edge.op || 'eq', value: conditionValue(edge.op || 'eq', edge.value) };
+}
+
 function payload() {
   return JSON.stringify({
     nodes: nodes.value.map((node) => ({
@@ -477,7 +571,7 @@ function payload() {
       sort: Number(edge.sort || index + 1),
       default: edge.isDefault,
       priority: Number(edge.priority || 0),
-      condition: !edge.isDefault && edge.field ? { field: edge.field, op: edge.op || 'eq', value: conditionValue(edge) } : undefined,
+      condition: edge.isDefault ? undefined : conditionPayload(edge),
     })),
   });
 }

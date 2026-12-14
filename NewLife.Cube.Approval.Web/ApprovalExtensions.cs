@@ -15,14 +15,15 @@ namespace NewLife.Cube.Approval;
 public static class ApprovalExtensions
 {
     /// <summary>
-    /// 加载审批实体，挂上办理和设计控制器，并扫描审批枚举的 LOV。
-    /// 调用前先 <c>AddCube()</c>。宿主若已经为自己的枚举调用过 <c>AddCubeLov</c>，把 <paramref name="scanLov"/> 设为 false，并把 <c>Approval.Data.Entities</c> 加进原来的扫描命名空间。
+    /// 加载审批实体，挂上办理和设计控制器。
+    /// 调用前先 <c>AddCube()</c>。Cube 6.16 起值集由 <c>LovRegistry</c> 反射自动发现，<paramref name="scanLov"/> 仅为兼容旧宿主保留。
     /// </summary>
     /// <param name="services">服务集合。</param>
-    /// <param name="scanLov">为 true 时扫描审批枚举命名空间。</param>
+    /// <param name="scanLov">兼容参数；Cube 6.16 不再需要手动扫描值集命名空间。</param>
     /// <param name="enableTenant">
-    /// 为 true（默认）时开启魔方内置多租户 <c>CubeSetting.EnableTenant</c>（Shadow 兼容期：
-    /// 旧客户端不带租户标识时放行并记录影子日志，切 Enforce 后 fail-closed）。
+    /// 为 true（默认）时开启魔方内置多租户 <c>CubeSetting.EnableTenant</c>。Cube 6.16 认证层 fail-closed：
+    /// 已认证的普通用户请求必须携带租户标识（<c>X-Tenant</c> 头 / 查询串 / Cookie）且具备有效 TenantUser 绑定，
+    /// 否则返回 403「无权限访问当前租户」；系统角色与未开启多租户时不校验。
     /// 审批 13 张表（含第 13 轮的 ApprovalAgentScope）均带 TenantId 列，查询过滤与写入回填由 <see cref="XCode.Membership.TenantInterceptor"/> 自动完成，
     /// 审批菜单按 Admin|Tenant 双可见声明。传 false 时不干预宿主既有配置。
     /// </param>
@@ -46,24 +47,19 @@ public static class ApprovalExtensions
         if (!mvc.PartManager.ApplicationParts.OfType<AssemblyPart>().Any(part => part.Assembly == assembly))
             mvc.PartManager.ApplicationParts.Add(new AssemblyPart(assembly));
 
-        if (scanLov)
-            services.AddCubeLov(options => options.ScanNamespace(typeof(InstanceStatus).Namespace!));
-
         return services;
     }
 
     /// <summary>
-    /// 挂上 LOV 中间件，并把审批菜单上的权限位授给管理员角色。
+    /// 挂上审批菜单权限；Cube 6.16 的值集中间件由 <c>UseCube</c> 统一注册，<paramref name="useLov"/> 仅为兼容旧宿主保留。
     /// 这些自定义位超出 <c>PermissionFlags.All</c>，系统角色不会自动带上。调用前先 <c>UseCube</c>。
-    /// 宿主若已经调用过 <c>UseCubeLov</c>，把 <paramref name="useLov"/> 设为 false。
     /// </summary>
     /// <param name="app">应用。</param>
-    /// <param name="useLov">为 true 时调用 <c>UseCubeLov</c>。</param>
+    /// <param name="useLov">兼容参数；Cube 6.16 不再需要手动挂载值集中间件。</param>
     /// <returns>同一个应用。</returns>
     public static WebApplication UseApproval(this WebApplication app, Boolean useLov = true)
     {
         ArgumentNullException.ThrowIfNull(app);
-        if (useLov) app.UseCubeLov();
         DropLegacyUniqueIndexes();
         GrantAdmin();
         return app;

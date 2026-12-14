@@ -53,8 +53,18 @@
         <h4 class="block-title">表单</h4>
         <t-form label-width="96px">
           <t-form-item v-for="field in visibleHandleFields" :key="field.key" :label="field.label">
-            <t-input v-if="field.access === 'editable'" v-model="editValues[field.key]" />
-            <t-input v-else :value="shownValue(field.key)" disabled />
+            <div class="field-cell">
+              <form-field-input
+                v-if="field.access === 'editable'"
+                :field="field"
+                :model-value="editValues[field.key]"
+                :people="peopleOptions"
+                :departments="deptOptions"
+                @update:model-value="(value) => (editValues[field.key] = value)"
+              />
+              <form-field-input v-else :field="field" :model-value="editValues[field.key]" disabled />
+              <div v-if="field.hint" class="field-hint">{{ field.hint }}</div>
+            </div>
           </t-form-item>
         </t-form>
         <div class="actions">
@@ -107,7 +117,16 @@
           <t-select v-model="pickUsers[pick.nodeKey]" :options="userOptions" placeholder="选择办理人" />
         </t-form-item>
         <t-form-item v-for="field in visibleStartFields" :key="field.key" :label="field.label">
-          <t-input v-model="fieldValues[field.key]" :disabled="field.access === 'readonly'" />
+          <div class="field-cell">
+            <form-field-input
+              :field="field"
+              :model-value="fieldValues[field.key]"
+              :people="peopleOptions"
+              :departments="deptOptions"
+              @update:model-value="(value) => (fieldValues[field.key] = value)"
+            />
+            <div v-if="field.hint" class="field-hint">{{ field.hint }}</div>
+          </div>
         </t-form-item>
       </t-form>
     </t-dialog>
@@ -115,7 +134,16 @@
     <t-dialog v-model:visible="resubmitOpen" header="重新提交" :confirm-btn="{ loading: saving }" @confirm="submitResubmit">
       <t-form label-width="96px">
         <t-form-item v-for="field in visibleStartFields" :key="field.key" :label="field.label">
-          <t-input v-model="fieldValues[field.key]" :disabled="field.access === 'readonly'" />
+          <div class="field-cell">
+            <form-field-input
+              :field="field"
+              :model-value="fieldValues[field.key]"
+              :people="peopleOptions"
+              :departments="deptOptions"
+              @update:model-value="(value) => (fieldValues[field.key] = value)"
+            />
+            <div v-if="field.hint" class="field-hint">{{ field.hint }}</div>
+          </div>
         </t-form-item>
       </t-form>
     </t-dialog>
@@ -145,6 +173,8 @@ import { computed, onMounted, ref } from 'vue';
 import { MessagePlugin, type RowEventContext, type TableRowData } from 'tdesign-vue-next';
 import { getApi, postApi, type ApiEnvelope } from '@/api/http';
 import FlowChart from './FlowChart.vue';
+import FormFieldInput from './FormFieldInput.vue';
+import type { DesignField } from './formField';
 import { edgeCaption, instanceMarks, type ChartEdge, type ChartNode, type NodeMark } from './flowChart';
 
 defineProps<{ area?: string; controller?: string; title?: string }>();
@@ -173,7 +203,8 @@ interface HistoryRow {
   createTime?: string;
   round?: number;
 }
-interface FieldRule {
+/** 运行态字段：在字段定义上叠加节点权限。旧结构没有 type 时为 text。 */
+interface FieldRule extends DesignField {
   key: string;
   label: string;
   access: string;
@@ -251,8 +282,9 @@ const picks = ref<PickNode[]>([]);
 const pickUsers = ref<Record<string, number | undefined>>({});
 const keyword = ref('');
 const hits = ref<SearchHit[]>([]);
-const fieldValues = ref<Record<string, string>>({});
-const editValues = ref<Record<string, string>>({});
+// 字段值保住原生类型：数字/布尔/数组要原样提交，否则服务端按字段定义校验会判类型不符
+const fieldValues = ref<Record<string, unknown>>({});
+const editValues = ref<Record<string, unknown>>({});
 const rejectOpen = ref(false);
 const transferOpen = ref(false);
 const addSignOpen = ref(false);
@@ -264,6 +296,7 @@ const addSignUserId = ref<number | undefined>();
 const addSignComment = ref('');
 const me = ref<Person | null>(null);
 const people = ref<Person[]>([]);
+const departments = ref<{ id: number; name: string }[]>([]);
 const processes = ref<ProcessOption[]>([]);
 const start = ref({
   processId: undefined as number | undefined,
@@ -301,17 +334,38 @@ const displayRows = computed(() => (tab.value === 'drafts'
 const searchRows = computed(() => hits.value.map((hit) => ({ ...hit, statusText: instanceStatus(hit.status) })));
 const meLabel = computed(() => me.value?.displayName || me.value?.name || '');
 const userOptions = computed(() => people.value.map((p) => ({ label: p.displayName || p.name, value: p.id })));
+/** 字段渲染组件吃的是 {id,label} 形状，和选人下拉的 {label,value} 分开维护。 */
+const peopleOptions = computed(() => people.value.map((p) => ({ id: p.id, label: p.displayName || p.name })));
+const deptOptions = computed(() => departments.value.map((d) => ({ id: d.id, label: d.name })));
 const studentOptions = computed(() => userOptions.value.filter((p) => p.value !== me.value?.id));
 const processOptions = computed(() => processes.value.map((p) => ({ label: p.name, value: p.id })));
 const transferOptions = computed(() => userOptions.value.filter((p) => p.value !== activeTask.value?.assigneeId));
 const openedPending = computed(() => detail.value?.tasks.find((t) => t.id === openedTaskId.value && t.status === 0));
 const activeTask = computed(() => (openedPending.value?.kind === 1 ? openedPending.value : undefined));
 const ccTask = computed(() => (openedPending.value?.kind === 2 ? openedPending.value : undefined));
+/** 后端字段定义兜底归一化：type 缺失按 text，options 缺失按空数组。旧结构数据不会崩渲染器。 */
+function normalizeField(field: Partial<FieldRule>): FieldRule {
+  return {
+    key: field.key || '',
+    label: field.label || field.key || '',
+    type: field.type || 'text',
+    required: !!field.required,
+    search: !!field.search,
+    placeholder: field.placeholder || '',
+    hint: field.hint || '',
+    maxLength: field.maxLength || 0,
+    min: field.min,
+    max: field.max,
+    options: field.options || [],
+    access: field.access || 'editable',
+    default: field.default,
+  };
+}
 const handleFields = computed(() => {
   const nodeKey = activeTask.value?.nodeName ? activeTask.value.nodeKey : '';
   const nodes = detail.value?.nodeFields || [];
   const node = nodes.find((item) => item.nodeKey === (activeTask.value?.nodeKey || nodeKey));
-  return node?.fields || [];
+  return (node?.fields || []).map(normalizeField);
 });
 const visibleHandleFields = computed(() => handleFields.value.filter((field) => field.access !== 'hidden'));
 const visibleStartFields = computed(() => startFields.value.filter((field) => field.access !== 'hidden' && field.key !== 'studentUserId' && field.key !== 'counselorUserId'));
@@ -421,19 +475,20 @@ async function loadList() {
   }
 }
 
-function shownValue(key: string) {
-  return editValues.value[key] || '';
-}
 function fillEdits(view: InstanceView) {
-  const current: Record<string, string> = {};
+  const current: Record<string, unknown> = {};
   try {
     const parsed = JSON.parse(view.formData || '{}') as Record<string, unknown>;
     Object.keys(parsed).forEach((key) => {
-      current[key] = parsed[key] == null ? '' : String(parsed[key]);
+      current[key] = parsed[key] ?? '';
     });
   } catch {
     /* 表单值保持空白 */
   }
+  // 缺失的字段用默认值补上，发起页和办理页都能看到设计期定义的初值
+  handleFields.value.forEach((field) => {
+    if (current[field.key] === undefined && field.default != null) current[field.key] = field.default;
+  });
   editValues.value = current;
 }
 function openInstance(instanceId: string, taskId: string) {
@@ -470,11 +525,22 @@ async function runSearch() {
   }
 }
 function editablePayload() {
-  const data: Record<string, string> = {};
+  const data: Record<string, unknown> = {};
   visibleHandleFields.value.filter((field) => field.access === 'editable').forEach((field) => {
     data[field.key] = editValues.value[field.key] ?? '';
   });
   return JSON.stringify(data);
+}
+
+/** 前端必填拦截。服务端仍会再校验一遍，这里只是让用户少跑一趟。 */
+function missingRequired(fields: FieldRule[], values: Record<string, unknown>) {
+  return fields.find((field) => {
+    if (!field.required || field.access === 'readonly') return false;
+    const value = values[field.key];
+    if (value == null || value === '') return true;
+    if (Array.isArray(value)) return value.length === 0;
+    return false;
+  });
 }
 
 async function refreshDetail() {
@@ -489,6 +555,11 @@ function onProcessChange() {
 
 async function agree() {
   if (!detail.value || !activeTask.value) return;
+  const missing = missingRequired(visibleHandleFields.value, editValues.value);
+  if (missing) {
+    MessagePlugin.warning(`请填写${missing.label}`);
+    return;
+  }
   try {
     await unwrap(postApi('/Approval/Runtime/Agree', {
       taskId: activeTask.value.id,
@@ -553,17 +624,21 @@ async function loadStartFields(processId?: number) {
     startFields.value = [];
     return;
   }
-  const form = await unwrap(getApi<{ fields: FieldRule[]; picks?: PickNode[] }>('/Approval/Runtime/StartForm', { processId }));
-  startFields.value = form?.fields || [];
+  const form = await unwrap(getApi<{ fields: Partial<FieldRule>[]; picks?: PickNode[] }>('/Approval/Runtime/StartForm', { processId }));
+  startFields.value = (form?.fields || []).map(normalizeField);
   picks.value = form?.picks || [];
   const nextPicks: Record<string, number | undefined> = {};
   picks.value.forEach((pick) => {
     nextPicks[pick.nodeKey] = pickUsers.value[pick.nodeKey];
   });
   pickUsers.value = nextPicks;
-  const next: Record<string, string> = {};
+  const next: Record<string, unknown> = {};
   startFields.value.forEach((field) => {
-    next[field.key] = fieldValues.value[field.key] || '';
+    const kept = fieldValues.value[field.key];
+    // 换流程时保留同名同类型的旧值，其余用字段默认值起手
+    if (kept !== undefined && kept !== '') next[field.key] = kept;
+    else if (field.default != null) next[field.key] = field.default;
+    else next[field.key] = '';
   });
   fieldValues.value = next;
 }
@@ -581,6 +656,12 @@ async function openStart() {
   } catch {
     people.value = [];
   }
+  // 部门只给「部门」类型字段的选项用，权限失配时退化为空列表，不拦发起
+  try {
+    departments.value = (await unwrap(getApi<{ id: number; name: string }[]>('/Approval/Runtime/Departments'))) || [];
+  } catch {
+    departments.value = [];
+  }
   start.value = {
     processId: processes.value[0]?.id,
     proxy: false,
@@ -595,7 +676,7 @@ async function openStart() {
   startOpen.value = true;
 }
 function startPayload(studentId: number) {
-  const data: Record<string, string | number> = { studentUserId: studentId };
+  const data: Record<string, unknown> = { studentUserId: studentId };
   if (counselorAccess.value !== 'hidden' && start.value.counselorUserId) data.counselorUserId = start.value.counselorUserId;
   visibleStartFields.value.forEach((field) => {
     if (field.access === 'readonly') return;
@@ -623,6 +704,11 @@ async function submitStart() {
   // 需要选人（代发起 / 辅导员 / 自选办理人）但选人接口不可用（缺 256 特权位）时给出可读提示
   if ((start.value.proxy || needCounselor || picks.value.length > 0) && !people.value.length) {
     MessagePlugin.warning('选人名单不可用：办理人选择需要「选人」权限，请联系管理员');
+    return;
+  }
+  const missingField = missingRequired(visibleStartFields.value, fieldValues.value);
+  if (missingField) {
+    MessagePlugin.warning(`请填写${missingField.label}`);
     return;
   }
   saving.value = true;
@@ -717,9 +803,14 @@ async function openResubmit() {
 }
 async function submitResubmit() {
   if (!detail.value) return;
+  const missingField = missingRequired(visibleStartFields.value, fieldValues.value);
+  if (missingField) {
+    MessagePlugin.warning(`请填写${missingField.label}`);
+    return;
+  }
   saving.value = true;
   try {
-    const data: Record<string, string> = {};
+    const data: Record<string, unknown> = {};
     visibleStartFields.value.forEach((field) => {
       if (field.access === 'readonly') return;
       data[field.key] = fieldValues.value[field.key] ?? '';
@@ -759,4 +850,6 @@ onMounted(loadList);
 .tl-time { color: #8a8a8a; font-size: 12px; }
 .tl-title { font-weight: 600; margin-top: 2px; }
 .tl-node, .tl-comment { color: #5e6670; margin-top: 2px; }
+.field-cell { width: 100%; }
+.field-hint { color: var(--td-text-color-placeholder); font-size: 12px; margin-top: 2px; line-height: 1.5; }
 </style>

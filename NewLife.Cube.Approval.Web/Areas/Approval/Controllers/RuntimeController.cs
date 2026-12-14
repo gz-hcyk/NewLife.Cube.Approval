@@ -80,6 +80,27 @@ public class RuntimeController : ControllerBaseX
         }
     }
 
+    /// <summary>可选部门。只给"部门"类型字段和组织结构展示用，返回启用部门的编号与名称。</summary>
+    [DisplayName("可选部门")]
+    [HttpGet]
+    public ActionResult Departments()
+    {
+        try
+        {
+            _ = Current();
+            var list = Department.FindAll()
+                .Where(dept => dept != null && dept.Enable)
+                .OrderBy(dept => dept.Sort)
+                .ThenBy(dept => dept.ID)
+                .Select(dept => new { id = dept.ID, name = dept.Name });
+            return Json(0, "ok", list, null);
+        }
+        catch (ApprovalException ex)
+        {
+            return Json(ex.Code, ex.Message, null, null);
+        }
+    }
+
     /// <summary>可以发起的已发布流程。</summary>
     [DisplayName("可发起流程")]
     [HttpGet]
@@ -206,10 +227,29 @@ public class RuntimeController : ControllerBaseX
     [HttpPost]
     public ActionResult Agree([FromBody] HandleInput input) => Handle(input, true);
 
-    /// <summary>驳回给发起人。</summary>
+    /// <summary>驳回给发起人。终态，免学费等需要补正的业务应使用退回补正。</summary>
     [DisplayName("驳回")]
     [HttpPost]
     public ActionResult Reject([FromBody] HandleInput input) => Handle(input, false);
+
+    /// <summary>退回补正。发起人可在原单上补正后重新提交。</summary>
+    [DisplayName("退回补正")]
+    [HttpPost]
+    public ActionResult Return([FromBody] HandleInput input)
+    {
+        try
+        {
+            var user = Current();
+            if (input == null || !Int64.TryParse(input.TaskId, out var taskId) || taskId <= 0)
+                throw new ApprovalException(4001, "缺少任务编号");
+            var inst = ApprovalInstance.Return(taskId, user.ID, input.Comment, input.RequestId ?? "", input.InstanceVersion, UserHost, input.Data);
+            return Json(0, "ok", Describe(inst), null);
+        }
+        catch (ApprovalException ex)
+        {
+            return Json(ex.Code, ex.Message, null, null);
+        }
+    }
 
     /// <summary>转办给另一名魔方用户。</summary>
     [DisplayName("转办")]
@@ -238,7 +278,9 @@ public class RuntimeController : ControllerBaseX
         try
         {
             var user = Current();
-            var list = ApprovalInstance.FindAll(ApprovalInstance._.UserId == user.ID & ApprovalInstance._.Status == InstanceStatus.Draft);
+            var list = ApprovalInstance.FindAll(ApprovalInstance._.UserId == user.ID)
+                .Where(inst => inst.Status is InstanceStatus.Draft or InstanceStatus.Supplement)
+                .ToList();
             return Json(0, "ok", list.Select(inst => new
             {
                 instanceId = inst.Id.ToString(),
@@ -290,6 +332,25 @@ public class RuntimeController : ControllerBaseX
             if (input == null || !Int64.TryParse(input.InstanceId, out var instanceId) || instanceId <= 0)
                 throw new ApprovalException(4001, "缺少实例编号");
             var inst = ApprovalInstance.Withdraw(instanceId, user.ID, input.Reason, input.RequestId ?? "", input.InstanceVersion, UserHost);
+            return Json(0, "ok", Describe(inst), null);
+        }
+        catch (ApprovalException ex)
+        {
+            return Json(ex.Code, ex.Message, null, null);
+        }
+    }
+
+    /// <summary>发起人终止。审批中、待补充或撤回后的草稿都可以终止。</summary>
+    [DisplayName("终止")]
+    [HttpPost]
+    public ActionResult Cancel([FromBody] CancelInput input)
+    {
+        try
+        {
+            var user = Current();
+            if (input == null || !Int64.TryParse(input.InstanceId, out var instanceId) || instanceId <= 0)
+                throw new ApprovalException(4001, "缺少实例编号");
+            var inst = ApprovalInstance.Cancel(instanceId, user.ID, input.Reason, input.RequestId ?? "", input.InstanceVersion, UserHost);
             return Json(0, "ok", Describe(inst), null);
         }
         catch (ApprovalException ex)

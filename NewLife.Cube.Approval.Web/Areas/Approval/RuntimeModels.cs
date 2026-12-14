@@ -95,6 +95,22 @@ public class WithdrawInput
     public Int32 InstanceVersion { get; set; }
 }
 
+/// <summary>发起人终止。实例编号用字符串，避免雪花编号在 JSON 数字里丢精度。</summary>
+public class CancelInput
+{
+    /// <summary>实例编号。</summary>
+    public String? InstanceId { get; set; }
+
+    /// <summary>终止原因。</summary>
+    public String? Reason { get; set; }
+
+    /// <summary>幂等请求号。</summary>
+    public String? RequestId { get; set; }
+
+    /// <summary>实例乐观锁版本。0 表示不校验。</summary>
+    public Int32 InstanceVersion { get; set; }
+}
+
 /// <summary>向后加签一级。</summary>
 public class AddSignInput
 {

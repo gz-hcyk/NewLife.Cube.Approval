@@ -2,14 +2,14 @@
 
 > 给任意 NewLife.Cube WebApi 宿主用的通用审批扩展。引用包并注册，即可得到审批菜单、实体、办理接口和设计接口。用户、角色、权限、部门和审计仍用魔方，不另建账号体系。
 
-第 0 轮到第 15 轮的引擎行为都保留；第 16 轮（2026-10-25）是全量审计修复轮——堵住抄送任务可被驳回等越权路径、给同单并发办理加实例版本门（4093）、补齐租户过滤与代办脱敏、上线委托管理页。请假只是示例业务，不在核心包里。实现记录见 [IMPLEMENTATION.md](IMPLEMENTATION.md)。
+第 0 轮到第 15 轮的引擎行为都保留；第 16 轮（2026-10-25）是全量审计修复轮——堵住抄送任务可被驳回等越权路径、给同单并发办理加实例版本门（4093）、补齐租户过滤与代办脱敏、上线委托管理页。第 17 轮补上「退回补正」与「发起人终止」：驳回仍是终态，退回把单据放回同一实例的待补充；发布前增加宿主校验钩子。请假只是示例业务，不在核心包里。实现记录见 [IMPLEMENTATION.md](IMPLEMENTATION.md)。
 
 ## 包
 
 | 包 | 版本 | 作用 |
 |----|------|------|
-| `NewLife.Cube.Approval` | 1.1.0 | 审批实体、发布和运行时。连接名 `Approval` |
-| `NewLife.Cube.Approval.Web` | 1.1.0 | 区域、菜单、办理/设计控制器，以及 `AddApproval` / `UseApproval`。依赖上一行 |
+| `NewLife.Cube.Approval` | 1.2.0 | 审批实体、发布和运行时。连接名 `Approval` |
+| `NewLife.Cube.Approval.Web` | 1.2.0 | 区域、菜单、办理/设计控制器，以及 `AddApproval` / `UseApproval`。依赖上一行 |
 
 本地打包（两个 nupkg 都要放进源，Web 包会依赖引擎包）：
 
@@ -22,7 +22,7 @@ dotnet pack Approval.sln -c Release -o artifacts
 已有 Cube WebApi 宿主时，加上 Web 包即可，不必复制控制器或实体。
 
 ```xml
-<PackageReference Include="NewLife.Cube.Approval.Web" Version="1.1.0" />
+<PackageReference Include="NewLife.Cube.Approval.Web" Version="1.2.0" />
 ```
 
 连接名是 `Approval`。可以单独一个库，也可以和宿主库指向同一个文件。用户和角色仍在 `Membership`。
@@ -64,7 +64,7 @@ app.Run();
 
 `AddApproval` 会加载审批程序集、挂上控制器，并扫描 `Approval.Data.Entities` 里的枚举 LOV。`UseApproval` 会调用 `UseCubeLov`，并把审批菜单上的权限位授给 `admin` 的角色。
 
-授权模型是三层（第 14/15 轮定型，别再给办理动作加回权限位）：办理类端点（发起/同意/驳回/转办/撤回/重提/加签/待办/已办/抄送/查看/检索/委托管理）只校验登录，数据边界在实体层由 `ApprovalException` 4031 把守；特权位只有两个——监控 64、选人 256（`Candidates` 返回全量用户目录，按需授予）；设计类端点（表单/流程）仍按菜单位授权（16 发布、32 保存设计）。自定义位全部压缩在 16~256 五档内，128 留空备用。
+授权模型是三层（第 14/15 轮定型，别再给办理动作加回权限位）：办理类端点（发起/同意/驳回/退回补正/转办/撤回/重提/终止/加签/待办/已办/抄送/查看/检索/委托管理）只校验登录，数据边界在实体层由 `ApprovalException` 4031 把守；特权位只有两个——监控 64、选人 256（`Candidates` 返回全量用户目录，按需授予）；设计类端点（表单/流程）仍按菜单位授权（16 发布、32 保存设计）。自定义位全部压缩在 16~256 五档内，128 留空备用。
 
 宿主如果已经为自己的枚举调用过 `AddCubeLov` / `UseCubeLov`，改成 `AddApproval(scanLov: false)` 和 `UseApproval(useLov: false)`，并把 `Approval.Data.Entities` 加进原来的 `ScanNamespace`。
 
@@ -83,7 +83,26 @@ ApprovalHost.InstanceChanged += instanceId =>
 };
 ```
 
-同意、驳回、撤回、重新提交（含同一请求号重放）都会触发。重放只还给当初写下这条历史的操作者；别人拿着同一个请求号，包括网关自动生成的 `choose-轮次-节点`，会被拒绝，拿不到单据。引擎里的业务主体仍是魔方用户编号，字段键 `studentUserId`、办理人规则 `subjectCounselor` 是第 0–10 轮的引擎契约，不是请假表。
+同意、驳回、退回补正、撤回、重新提交、终止（含同一请求号重放）都会触发。重放只还给当初写下这条历史的操作者；别人拿着同一个请求号，包括网关自动生成的 `choose-轮次-节点`，会被拒绝，拿不到单据。引擎里的业务主体仍是魔方用户编号，字段键 `studentUserId`、办理人规则 `subjectCounselor` 是第 0–10 轮的引擎契约，不是请假表。
+
+## 驳回、退回补正与终止
+
+- **驳回**（`Reject`）是终态：实例进入已驳回（3），本轮待办取消，不能在同一张单上重提。
+- **退回补正**（`Return`）给「材料不全但可以补」的场景：只有审批待办可以退回，意见必填；实例进入待补充（6），本轮待办取消，历史动作 `return`。发起人随后用 `Resubmit` 在同一实例上提交，轮次加一，仍走发起时绑定的流程版本。
+- **终止**（`Cancel`）只允许发起人：审批中、待补充、撤回后的草稿都可终止，实例进入已取消（4，宿主可映射为「已撤销」），不能重提。代发起时只有代发人（发起人）能终止。
+- 三个动作都要求请求号并支持同一请求号重放；待补充同时出现在发起人的 `Drafts` 和办理人的 `Done` 里。
+
+宿主可以在发布前挂业务校验，把平台强制节点、必填办理人等规则留在宿主编：
+
+```csharp
+ApprovalProcess.Validating += (process, definition) =>
+{
+    // 返回非空字符串即拒绝发布（4221）
+    return definition.Contains("\"platformReview\"") ? null : "缺少平台强制审核节点";
+};
+```
+
+多个订阅者按注册顺序执行，第一个返回错误的直接拦下发布。
 
 ## 多租户
 
@@ -97,7 +116,7 @@ ApprovalHost.InstanceChanged += instanceId =>
 
 用户、角色、部门仍是魔方的，不按租户拆。谁能进哪个租户由 `TenantUser` 成员关系决定，与审批引擎无关。
 
-租户识别按魔方中间件优先级：`X-Tenant` 请求头（传租户**编码**）> `?tenantId=` 查询串 > Cookie。显式带了租户但不存在或已禁用，请求直接 400「租户不存在或已禁用」。开启时的强制模式默认是 Shadow 兼容期：旧客户端不带租户标识时放行并记影子日志；切 `TenantEnforceMode = Enforce` 后 fail-closed，普通用户没有有效租户上下文一律拒绝。审批菜单（办理、委托代理、表单定义、流程定义及两个区域共 6 处）声明 `Admin | Tenant` 双可见，租户模式和管理后台都能打开。
+租户识别按魔方中间件优先级：`X-Tenant` 请求头（传租户**编码**）> `?tenantId=` 查询串 > Cookie。显式带了租户但不存在或已禁用，请求直接 400「租户不存在或已禁用」。Cube 6.16 认证层对已认证的普通用户 fail-closed：请求未携带租户标识，或用户不是该租户的有效 `TenantUser` 成员时，返回 403「无权限访问当前租户」；系统角色与未开启多租户时不校验。实体层 `TenantInterceptor` 在无租户上下文（`CurrentId <= 0`）时不过滤，便于管理后台与单租户宿主。审批菜单（办理、委托代理、表单定义、流程定义及两个区域共 6 处）声明 `Admin | Tenant` 双可见，租户模式和管理后台都能打开。
 
 注意：XCode 的无参 `FindAll()` 不走租户拦截器（返回全表）。审批侧全部列表查询都改成了带条件的表达式查询（含恒真条件的兜底写法 `_.Id > 0`），新增查询时不要退回无参 `FindAll()`。
 
@@ -157,7 +176,7 @@ npm run dev
 | `samples/Approval.Host` | 薄宿主，只注册扩展并播种请假 |
 | `samples/Approval.Leave` | 请假单和状态回写，不进核心包 |
 | `samples/web` | 可选 TDesign 页面 |
-| `Approval.Tests` | 第 0 轮到第 16 轮测试（60 个） |
+| `Approval.Tests` | 第 0 轮到第 17 轮测试（66 个） |
 
 ## 有意不做
 

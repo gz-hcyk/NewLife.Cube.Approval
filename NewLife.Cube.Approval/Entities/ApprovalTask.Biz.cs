@@ -34,14 +34,14 @@ public partial class ApprovalTask : Entity<ApprovalTask>
         return list;
     }
 
-    /// <summary>当前用户的已办：已同意、已驳回、已转办。含委托范围内委托人的对应已办。</summary>
+    /// <summary>当前用户的已办：已同意、已驳回、已退回、已转办。含委托范围内委托人的对应已办。</summary>
     public static IList<ApprovalTask> Done(Int32 userId)
     {
         var list = FindAll(_.AssigneeId == userId & _.Kind == TaskKind.Approve)
-            .Where(t => t.Status is TaskStatus.Agreed or TaskStatus.Rejected or TaskStatus.Transferred)
+            .Where(t => t.Status is TaskStatus.Agreed or TaskStatus.Rejected or TaskStatus.Returned or TaskStatus.Transferred)
             .ToList();
         var delegated = Delegated(userId, _.Kind == TaskKind.Approve);
-        list.AddRange(delegated.Where(t => t.Status is TaskStatus.Agreed or TaskStatus.Rejected or TaskStatus.Transferred));
+        list.AddRange(delegated.Where(t => t.Status is TaskStatus.Agreed or TaskStatus.Rejected or TaskStatus.Returned or TaskStatus.Transferred));
         return list;
     }
 

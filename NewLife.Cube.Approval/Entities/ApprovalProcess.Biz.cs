@@ -7,6 +7,12 @@ namespace Approval.Data.Entities;
 
 public partial class ApprovalProcess : Entity<ApprovalProcess>
 {
+    /// <summary>
+    /// 发布前校验。返回非空字符串表示拒绝发布；宿主可在此校验平台强制节点、
+    /// 必填办理人规则等业务约束。多个订阅者按注册顺序执行。
+    /// </summary>
+    public static event Func<ApprovalProcess, String, String?>? Validating;
+
     static ApprovalProcess()
     {
         Meta.Interceptors.Add(new UserInterceptor { AllowEmpty = true });
@@ -65,6 +71,7 @@ public partial class ApprovalProcess : Entity<ApprovalProcess>
             ?? throw new ApprovalException(4222, "没有可发布的流程草稿");
         var graph = FlowGraph.Parse(draft.Definition);
         graph.Validate();
+        ValidatePublish(this, draft.Definition);
         var form = ApprovalFormDefinition.FindById(FormId)
             ?? throw new ApprovalException(4222, "流程没有绑定表单");
         if (form.PublishedVersionId <= 0)
@@ -122,6 +129,17 @@ public partial class ApprovalProcess : Entity<ApprovalProcess>
             ApprovalTransition.Meta.SingleCache.Clear("publish");
         }
         return draft;
+    }
+
+    private static void ValidatePublish(ApprovalProcess process, String definition)
+    {
+        var handlers = Validating;
+        if (handlers == null) return;
+        foreach (Func<ApprovalProcess, String, String?> handler in handlers.GetInvocationList())
+        {
+            var error = handler(process, definition);
+            if (!error.IsNullOrEmpty()) throw new ApprovalException(4221, error!);
+        }
     }
 
     private static void ReplaceGraph(Int32 versionId, FlowGraph graph)

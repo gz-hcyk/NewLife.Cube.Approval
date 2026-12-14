@@ -65,15 +65,68 @@ export function shortName(name: string) {
   return text.length > 8 ? `${text.slice(0, 7)}…` : text || '未命名';
 }
 
-/** 排他默认出线显示「默认」，带条件的出线显示字段、比较符和值。 */
-export function edgeCaption(edge: { isDefault?: boolean; default?: boolean; field?: string; op?: string; value?: string; condition?: { field?: string; op?: string; value?: unknown } }) {
-  if (edge.isDefault || edge.default) return '默认';
-  const field = edge.field || edge.condition?.field || '';
+/** 条件叶子与组合节点。组合节点没有 field/op，只有 logic + items。 */
+export interface ConditionNode {
+  logic?: string;
+  field?: string;
+  var?: string;
+  op?: string;
+  value?: unknown;
+  items?: ConditionNode[];
+}
+
+/** 单个叶子的文本：`字段 比较符 值`。 */
+function leafCaption(condition: ConditionNode) {
+  const field = condition.field || condition.var || '';
   if (!field) return '';
-  const op = edge.op || edge.condition?.op || 'eq';
-  const raw = edge.value != null && edge.value !== '' ? edge.value : edge.condition?.value;
+  const op = condition.op || 'eq';
+  const raw = condition.value;
   const value = Array.isArray(raw) ? raw.map((item) => (item == null ? '' : String(item))).join(',') : raw == null ? '' : String(raw);
   return `${field} ${OP_SYMBOL[op] || op} ${value}`.trim();
+}
+
+/** 递归渲染条件：组合节点写成 `(A 且 B)` / `(A 或 B)`。 */
+export function conditionCaption(condition?: ConditionNode | null): string {
+  if (!condition) return '';
+  const logic = (condition.logic || '').trim().toLowerCase();
+  if (logic === 'and' || logic === 'or') {
+    const parts = (condition.items || []).map((item) => conditionCaption(item)).filter(Boolean);
+    if (!parts.length) return '';
+    if (parts.length === 1) return parts[0];
+    return `(${parts.join(logic === 'or' ? ' 或 ' : ' 且 ')})`;
+  }
+  return leafCaption(condition);
+}
+
+type EdgeLike = {
+  isDefault?: boolean;
+  default?: boolean;
+  field?: string;
+  op?: string;
+  value?: string;
+  logic?: string;
+  items?: { field?: string; op?: string; value?: string }[];
+  condition?: ConditionNode;
+};
+
+/**
+ * 排他默认出线显示「默认」，带条件的出线显示条件文本。
+ * 兼容三种形态：服务端 condition（可能嵌套）、设计页内存态 logic+items、以及旧的扁平 field/op/value。
+ */
+export function edgeCaption(edge: EdgeLike) {
+  if (edge.isDefault || edge.default) return '默认';
+  if (edge.condition) return conditionCaption(edge.condition);
+  const logic = (edge.logic || '').trim().toLowerCase();
+  if (logic === 'and' || logic === 'or') {
+    const parts = (edge.items || [])
+      .map((item) => leafCaption({ field: item.field, op: item.op, value: item.value }))
+      .filter(Boolean);
+    if (!parts.length) return '';
+    if (parts.length === 1) return parts[0];
+    return `(${parts.join(logic === 'or' ? ' 或 ' : ' 且 ')})`;
+  }
+  if (!edge.field) return '';
+  return leafCaption({ field: edge.field, op: edge.op, value: edge.value });
 }
 
 interface PlacedNode extends ChartNode {
