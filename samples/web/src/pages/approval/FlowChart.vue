@@ -66,12 +66,14 @@
           />
           <text :x="node.x + boxW / 2" :y="node.y + 20" text-anchor="middle" :class="['type', node.state]">{{ typeLabel(node.type) }}</text>
           <text :x="node.x + boxW / 2" :y="node.y + 38" text-anchor="middle" :class="['name', node.state]">{{ shortName(node.name) }}</text>
-          <!-- 快捷创建：悬停节点右侧出现 +，点击从该节点派生后继（设计器专用） -->
+          <!-- 快捷创建：悬停节点右侧出现 +。用 pointerdown 直接触发——设计器里节点按下会
+               把 pointer capture 指到画布，合成 click 落在画布上，@click 在这里收不到 -->
           <g
             v-if="draggable"
             class="quick-add"
             :data-quick-add="node.key"
-            @click.stop="emit('quickAdd', node.key)"
+            @pointerdown.stop.prevent="emit('quickAdd', node.key)"
+            @click.stop
           >
             <circle :cx="node.x + boxW + 14" :cy="node.y + boxH / 2" r="10" />
             <text :x="node.x + boxW + 14" :y="node.y + boxH / 2 + 4" text-anchor="middle" class="quick-add-sign">+</text>
@@ -161,7 +163,9 @@ function onNodeDown(node: { key: string; x: number; y: number }, event: PointerE
   if (!props.draggable || event.button !== 0) return;
   const point = svgPoint(event);
   dragInfo.value = { key: node.key, startX: point.x, startY: point.y, originX: node.x, originY: node.y, moved: false };
-  // capture 在画布上：节点移动时鼠标出了节点矩形也能继续收事件
+  // capture 在画布上：节点移动时鼠标出了节点矩形也能继续收事件。
+  // 副作用：capture 期间 pointerup 目标被重定向到画布，合成 click 不再落在节点上，
+  // 因此节点选中改由 onPanUp 按「未拖动 = 点击」判定，不依赖 @click。
   (canvasRef.value as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
 }
 function onPanDown(event: PointerEvent) {
@@ -182,9 +186,12 @@ function onPanMove(event: PointerEvent) {
   canvasRef.value.scrollTop -= event.movementY;
 }
 function onPanUp(event: PointerEvent) {
-  // 拖完节点：moved 时本次 up 不算点击（click 会随后触发，onSelect 里也拦了）
   if (dragInfo.value) {
+    // 松手时 dragInfo 还在 = 这次按下没被判定成拖动 → 按「点击选中」处理
+    // （capture 重定向后合成 click 不可靠，选中必须在这里做）
+    const clicked = dragInfo.value;
     dragInfo.value = null;
+    if (!clicked.moved) emit('select', clicked.key);
     event.stopPropagation();
     return;
   }
@@ -206,11 +213,7 @@ function labelWidth(label: string) {
   return Math.max(28, label.length * 12 + 10);
 }
 function onSelect(key: string) {
-  // 拖动过的节点松手不算点击选中，避免拖完弹出属性抽屉
-  if (dragInfo.value?.moved) {
-    dragInfo.value = null;
-    return;
-  }
+  // 查看页（无 draggable）走原生 click；设计器的选中已由 onPanUp 判定，这里不会再触发
   emit('select', key);
 }
 </script>
