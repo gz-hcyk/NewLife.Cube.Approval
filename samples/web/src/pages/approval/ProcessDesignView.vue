@@ -571,7 +571,26 @@ function move(key: string, step: number) {
 }
 function removeNode(key: string) {
   pushUndo();
-  nodes.value = nodes.value.filter((node) => node.key !== key);
+  const node = nodes.value.find((item) => item.key === key);
+  const upstream = edges.value.filter((edge) => edge.to === key);
+  const downstream = edges.value.filter((edge) => edge.from === key);
+  nodes.value = nodes.value.filter((item) => item.key !== key);
+
+  // 链中节点（一进一出）删除后自动续接：前驱直连后继，流程不断链。
+  // 网关相关的出线不自动接——排他出线带条件、并行必须配对，直连会破坏校验。
+  const isChain = upstream.length === 1 && downstream.length === 1;
+  const gatewayTouch = node?.type === 'exclusive' || node?.type === 'parallel'
+    || upstream[0] && ['exclusive', 'parallel'].includes(nodes.value.find((item) => item.key === upstream[0].from)?.type || '')
+    || downstream[0] && ['exclusive', 'parallel'].includes(nodes.value.find((item) => item.key === downstream[0].to)?.type || '');
+  if (isChain && !gatewayTouch) {
+    const from = upstream[0].from;
+    const to = downstream[0].to;
+    if (from !== to) edges.value.push(blankEdge(from, to));
+    MessagePlugin.success(`已删除「${node?.name || key}」，前后节点已自动续接`);
+  } else if (isChain && gatewayTouch) {
+    MessagePlugin.info('涉及网关的连线不自动续接，请用连线编辑器手动补线');
+  }
+
   edges.value = edges.value.filter((edge) => edge.from !== key && edge.to !== key);
   if (nodeLayout.value[key]) {
     const next = { ...nodeLayout.value };
