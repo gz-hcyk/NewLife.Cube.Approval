@@ -89,7 +89,7 @@
             <p v-else class="hint">还没有办理记录</p>
           </t-tab-panel>
           <t-tab-panel value="flow" label="流程图">
-            <flow-chart v-if="detailTab === 'flow'" :nodes="chart.nodes" :edges="chart.edges" :states="chart.states" legend zoomable />
+            <flow-chart v-if="detailTab === 'flow'" :nodes="chart.nodes" :edges="chart.edges" :states="chart.states" legend zoomable guide />
           </t-tab-panel>
         </t-tabs>
       </template>

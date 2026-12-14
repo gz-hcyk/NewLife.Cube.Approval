@@ -60,6 +60,40 @@ export function typeLabel(type: string) {
   return TYPE_LABEL[type] || type || '节点';
 }
 
+/** 节点类型使用说明：设计页的折叠面板与查看页提示共用这一份文案。 */
+export const NODE_GUIDE: { type: string; title: string; text: string }[] = [
+  {
+    type: 'start',
+    title: '开始',
+    text: '发起入口，每条流程有且只有一个。字段权限在这里决定发起表单上哪些字段可填、只读或隐藏。',
+  },
+  {
+    type: 'approve',
+    title: '审批',
+    text: '审批环节。或签：任一人同意即过；会签：全部同意才过；依次审批：按顺序逐个办理。可配驳回、转办、加签。',
+  },
+  {
+    type: 'cc',
+    title: '抄送',
+    text: '通知性节点，收件人只读表单、标记已阅即可，不阻塞流程推进。常放在审批前后知会相关人员。',
+  },
+  {
+    type: 'exclusive',
+    title: '排他网关',
+    text: '按条件走且只走一条分支。必须恰好一条默认出线兜底（条件都不满足时走它），其余出线按优先级从小到大判断。',
+  },
+  {
+    type: 'parallel',
+    title: '并行网关',
+    text: '成对使用：分支网关把流程拆成多条并行支路，汇聚网关等全部支路到齐后合并继续。不能嵌套。',
+  },
+  {
+    type: 'end',
+    title: '结束',
+    text: '流程终点。全部支路汇入结束节点后单据才算完成。至少要有一个，也可以多条路径汇到同一个结束。',
+  },
+];
+
 export function shortName(name: string) {
   const text = (name || '').trim();
   return text.length > 8 ? `${text.slice(0, 7)}…` : text || '未命名';

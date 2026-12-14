@@ -66,6 +66,16 @@
           />
           <text :x="node.x + boxW / 2" :y="node.y + 20" text-anchor="middle" :class="['type', node.state]">{{ typeLabel(node.type) }}</text>
           <text :x="node.x + boxW / 2" :y="node.y + 38" text-anchor="middle" :class="['name', node.state]">{{ shortName(node.name) }}</text>
+          <!-- 快捷创建：悬停节点右侧出现 +，点击从该节点派生后继（设计器专用） -->
+          <g
+            v-if="draggable"
+            class="quick-add"
+            :data-quick-add="node.key"
+            @click.stop="emit('quickAdd', node.key)"
+          >
+            <circle :cx="node.x + boxW + 14" :cy="node.y + boxH / 2" r="10" />
+            <text :x="node.x + boxW + 14" :y="node.y + boxH / 2 + 4" text-anchor="middle" class="quick-add-sign">+</text>
+          </g>
         </g>
       </svg>
     </div>
@@ -76,12 +86,22 @@
       <span class="swatch wait">未到</span>
       <span class="swatch rejected">已驳回</span>
     </div>
+    <!-- 节点使用说明：折叠面板，默认收起不占画布空间 -->
+    <t-collapse v-if="guide" class="guide">
+      <t-collapse-panel value="guide" header="节点说明">
+        <div v-for="item in guideItems" :key="item.type" class="guide-row">
+          <t-tag size="small" variant="light" :class="`guide-tag-${item.type}`">{{ item.title }}</t-tag>
+          <span class="guide-text">{{ item.text }}</span>
+        </div>
+        <p v-if="draggable" class="guide-tip">悬停节点右侧的 + 可快捷创建后继节点；按住节点可拖拽调整位置（随草稿保存）。</p>
+      </t-collapse-panel>
+    </t-collapse>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, useId } from 'vue';
-import { BOX_H, BOX_W, layoutGraph, shortName, typeLabel, type ChartEdge, type ChartNode, type NodeLayout, type NodeMark } from './flowChart';
+import { BOX_H, BOX_W, layoutGraph, NODE_GUIDE, shortName, typeLabel, type ChartEdge, type ChartNode, type NodeLayout, type NodeMark } from './flowChart';
 
 const props = defineProps<{
   nodes: ChartNode[];
@@ -96,6 +116,8 @@ const props = defineProps<{
   draggable?: boolean;
   /** 手动坐标表（definition 的 layout 段）。 */
   layout?: NodeLayout;
+  /** 显示节点使用说明折叠面板。 */
+  guide?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -103,12 +125,19 @@ const emit = defineEmits<{
   selectEdge: [key: string];
   /** 拖拽结束（松手）时上报新坐标。 */
   nodeMove: [key: string, x: number, y: number];
+  /** 快捷创建后继节点：入参为源节点键（画布上的 + 按钮）。 */
+  quickAdd: [key: string];
 }>();
 
 const boxW = BOX_W;
 const boxH = BOX_H;
 const markerId = `flow-arrow-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
 const placed = computed(() => layoutGraph(props.nodes || [], props.edges || [], props.states, props.layout));
+/** 只列出当前图里实际出现的节点类型，避免六类说明全铺开。 */
+const guideItems = computed(() => {
+  const present = new Set((props.nodes || []).map((node) => node.type));
+  return NODE_GUIDE.filter((item) => present.has(item.type));
+});
 const scale = ref(1);
 const zoomText = computed(() => `${Math.round(scale.value * 100)}%`);
 const canvasRef = ref<HTMLElement | null>(null);
@@ -195,6 +224,11 @@ function onSelect(key: string) {
 .canvas.pannable { cursor: grab; touch-action: none; }
 .canvas.dragging { cursor: grabbing; }
 .node.draggable { cursor: move; }
+.quick-add { opacity: 0; transition: opacity 0.15s; cursor: pointer; }
+.node:hover .quick-add { opacity: 1; }
+.quick-add circle { fill: #0052d9; }
+.quick-add:hover circle { fill: #0034b5; }
+.quick-add-sign { fill: #fff; font-size: 14px; font-weight: 700; pointer-events: none; }
 .edge-hit { cursor: pointer; }
 .edge-selected { stroke: #0052d9; stroke-width: 2.5; }
 .empty { margin: 8px 0; color: var(--td-text-color-secondary); }
@@ -221,4 +255,8 @@ function onSelect(key: string) {
 .swatch.done::before { background: #2ba471; }
 .swatch.wait::before { background: #dcdcdc; }
 .swatch.rejected::before { background: #d54941; }
+.guide { margin-top: 12px; }
+.guide-row { display: flex; align-items: flex-start; gap: 8px; padding: 2px 0; }
+.guide-text { color: var(--td-text-color-secondary); font-size: 12px; line-height: 20px; flex: 1; }
+.guide-tip { margin: 8px 0 0; color: var(--td-text-color-placeholder); font-size: 12px; }
 </style>

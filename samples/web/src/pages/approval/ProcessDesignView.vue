@@ -45,8 +45,10 @@
         :layout="nodeLayout"
         draggable
         zoomable
+        guide
         canvas-max-height="560px"
         @node-move="onNodeMove"
+        @quick-add="onQuickAdd"
         @select="select"
         @select-edge="openEdge"
       />
@@ -753,6 +755,38 @@ function onNodeMove(key: string, x: number, y: number) {
 function clearLayout() {
   pushUndo();
   nodeLayout.value = {};
+}
+
+// ── 快捷创建后继节点 ─────────────────────────────────────────────
+/**
+ * 画布节点右侧 + 按钮：从该节点派生一个审批节点。
+ * 接线规则——入口恰有一条出线时新节点插入中间（接管出线保持连通）；
+ * 零条或多条出线（网关分支、并行）只建节点不接线，网关的出线有条件/配对约束，自动接会破坏校验。
+ */
+function onQuickAdd(sourceKey: string) {
+  const source = nodes.value.find((node) => node.key === sourceKey);
+  if (!source) return;
+  if (source.type === 'end') {
+    MessagePlugin.warning('结束节点后不能再加节点');
+    return;
+  }
+
+  pushUndo();
+  const node = makeNode('approve', '审批');
+  const outs = edges.value.filter((edge) => edge.from === sourceKey);
+  nodes.value.push(node);
+  if (outs.length === 1) {
+    // 插入中间：新节点接管原出线（from 改成新节点），入口指向新节点
+    const taken = outs[0];
+    taken.from = node.key;
+    edges.value.push(blankEdge(sourceKey, node.key));
+  } else if (outs.length === 0) {
+    // 没有出线：直接接一条（新节点成为链尾，常见于从结束前的最后一个节点往后加）
+    edges.value.push(blankEdge(sourceKey, node.key));
+  } else {
+    MessagePlugin.info('该节点有多条出线（网关分支），新节点已创建，请用连线编辑器手动接线');
+  }
+  select(node.key);
 }
 
 // ── 即时校验 ───────────────────────────────────────────────────
