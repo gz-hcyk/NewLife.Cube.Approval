@@ -153,8 +153,14 @@ export interface PlacedGraph {
 /**
  * 按最长路径从左到右分层。有环或悬空的节点排在已分层节点之后。
  * 同一层按原数组顺序自上而下，列内垂直居中。
+ * layout 参数提供手动定位（设计器拖拽存下的坐标）：有坐标的节点用坐标，其余仍走分层。
  */
-export function layoutGraph(nodes: ChartNode[], edges: ChartEdge[], states?: Record<string, NodeMark>): PlacedGraph {
+export function layoutGraph(
+  nodes: ChartNode[],
+  edges: ChartEdge[],
+  states?: Record<string, NodeMark>,
+  layout?: Record<string, { x: number; y: number }>,
+): PlacedGraph {
   const order = new Map(nodes.map((node, index) => [node.key, index]));
   const outgoing = new Map<string, string[]>();
   const indegree = new Map<string, number>();
@@ -217,7 +223,11 @@ export function layoutGraph(nodes: ChartNode[], edges: ChartEdge[], states?: Rec
   });
 
   const placedNodes: PlacedNode[] = nodes.map((node) => {
-    const point = pos.get(node.key) || { x: pad, y: pad };
+    // 手动坐标优先（设计器拖拽保存的位置）；坐标为负或缺失时回落分层布局
+    const manual = layout?.[node.key];
+    const point = manual && Number.isFinite(manual.x) && Number.isFinite(manual.y) && manual.x >= 0 && manual.y >= 0
+      ? { x: manual.x, y: manual.y }
+      : pos.get(node.key) || { x: pad, y: pad };
     return { ...node, ...point, state: states?.[node.key] || '' };
   });
   const byKey = new Map(placedNodes.map((node) => [node.key, node]));
@@ -253,8 +263,19 @@ export function layoutGraph(nodes: ChartNode[], edges: ChartEdge[], states?: Rec
   });
 
   const extra = placedEdges.reduce((max, edge) => Math.max(max, edge.ly + 16), height);
-  return { width, height: Math.max(height, extra), nodes: placedNodes, edges: placedEdges };
+  // 手动布局时画布要包住所有手动坐标（不能只按分层尺寸裁剪）
+  const manualMaxX = placedNodes.reduce((max, node) => Math.max(max, node.x + BOX_W), 0);
+  const manualMaxY = placedNodes.reduce((max, node) => Math.max(max, node.y + BOX_H), 0);
+  return {
+    width: Math.max(width, manualMaxX + 20),
+    height: Math.max(height, extra, manualMaxY + 20),
+    nodes: placedNodes,
+    edges: placedEdges,
+  };
 }
+
+/** 手动布局坐标表：节点键 → {x, y}。存进 definition 的 layout 段，运行时与校验忽略。 */
+export type NodeLayout = Record<string, { x: number; y: number }>;
 
 /**
  * 用任务和实例状态给节点上色。网关通常没有任务，靠相邻节点和 choose 历史推断。

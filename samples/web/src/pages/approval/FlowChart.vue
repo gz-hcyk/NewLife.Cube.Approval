@@ -5,18 +5,18 @@
       <button type="button" data-zoom="out" @click="zoomBy(-0.2)">缩小</button>
       <button type="button" data-zoom="reset" @click="resetZoom">还原</button>
       <span class="zoom-label">{{ zoomText }}</span>
+      <span v-if="draggable" class="zoom-label">可拖拽节点调整位置，位置随草稿保存</span>
     </div>
     <div
       v-if="placed.nodes.length"
       ref="canvasRef"
       class="canvas"
-      :class="{ pannable: zoomable }"
+      :class="{ pannable: zoomable, dragging: !!dragInfo }"
       :style="zoomable ? { maxHeight: canvasMaxHeight || '480px' } : undefined"
       @pointerdown="onPanDown"
       @pointermove="onPanMove"
       @pointerup="onPanUp"
-      @pointercancel="onPanUp"
-    >
+      @pointercancel="onPanUp"    >
       <svg
         :viewBox="`0 0 ${placed.width} ${placed.height}`"
         :width="placed.width * scale"
@@ -48,9 +48,11 @@
           v-for="node in placed.nodes"
           :key="node.key"
           class="node"
+          :class="{ draggable }"
           :data-node-key="node.key"
           :data-node-type="node.type"
           :data-node-state="node.state"
+          @pointerdown="onNodeDown(node, $event)"
           @click="onSelect(node.key)"
         >
           <title>{{ node.name }}</title>
@@ -79,7 +81,7 @@
 
 <script setup lang="ts">
 import { computed, ref, useId } from 'vue';
-import { BOX_H, BOX_W, layoutGraph, shortName, typeLabel, type ChartEdge, type ChartNode, type NodeMark } from './flowChart';
+import { BOX_H, BOX_W, layoutGraph, shortName, typeLabel, type ChartEdge, type ChartNode, type NodeLayout, type NodeMark } from './flowChart';
 
 const props = defineProps<{
   nodes: ChartNode[];
@@ -90,24 +92,48 @@ const props = defineProps<{
   legend?: boolean;
   zoomable?: boolean;
   canvasMaxHeight?: string;
+  /** 设计器打开拖拽：节点可按住拖动，松手发 nodeMove 事件。查看页不开。 */
+  draggable?: boolean;
+  /** 手动坐标表（definition 的 layout 段）。 */
+  layout?: NodeLayout;
 }>();
 
-const emit = defineEmits<{ select: [key: string]; selectEdge: [key: string] }>();
+const emit = defineEmits<{
+  select: [key: string];
+  selectEdge: [key: string];
+  /** 拖拽结束（松手）时上报新坐标。 */
+  nodeMove: [key: string, x: number, y: number];
+}>();
 
 const boxW = BOX_W;
 const boxH = BOX_H;
 const markerId = `flow-arrow-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
-const placed = computed(() => layoutGraph(props.nodes || [], props.edges || [], props.states));
+const placed = computed(() => layoutGraph(props.nodes || [], props.edges || [], props.states, props.layout));
 const scale = ref(1);
 const zoomText = computed(() => `${Math.round(scale.value * 100)}%`);
 const canvasRef = ref<HTMLElement | null>(null);
 let panning = false;
+/** 拖拽中的节点与起点。SVG 坐标 = (鼠标 - 画布左上角) / scale。 */
+const dragInfo = ref<{ key: string; startX: number; startY: number; originX: number; originY: number; moved: boolean } | null>(null);
 
 function zoomBy(delta: number) {
   scale.value = Math.min(2.5, Math.max(0.4, Math.round((scale.value + delta) * 10) / 10));
 }
 function resetZoom() {
   scale.value = 1;
+}
+/** SVG 内容坐标系下的鼠标位置（扣除缩放）。 */
+function svgPoint(event: PointerEvent) {
+  const rect = canvasRef.value?.getBoundingClientRect();
+  if (!rect) return { x: 0, y: 0 };
+  return { x: (event.clientX - rect.left + (canvasRef.value?.scrollLeft || 0)) / scale.value, y: (event.clientY - rect.top + (canvasRef.value?.scrollTop || 0)) / scale.value };
+}
+function onNodeDown(node: { key: string; x: number; y: number }, event: PointerEvent) {
+  if (!props.draggable || event.button !== 0) return;
+  const point = svgPoint(event);
+  dragInfo.value = { key: node.key, startX: point.x, startY: point.y, originX: node.x, originY: node.y, moved: false };
+  // capture 在画布上：节点移动时鼠标出了节点矩形也能继续收事件
+  (canvasRef.value as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
 }
 function onPanDown(event: PointerEvent) {
   if (!props.zoomable) return;
@@ -117,12 +143,31 @@ function onPanDown(event: PointerEvent) {
   (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
 }
 function onPanMove(event: PointerEvent) {
+  // 拖节点优先：坐标随拖动持续上报（pointer capture 不会触发画布平移）
+  if (dragInfo.value) {
+    onDragUpdate(event);
+    return;
+  }
   if (!panning || !canvasRef.value) return;
   canvasRef.value.scrollLeft -= event.movementX;
   canvasRef.value.scrollTop -= event.movementY;
 }
-function onPanUp() {
+function onPanUp(event: PointerEvent) {
+  // 拖完节点：moved 时本次 up 不算点击（click 会随后触发，onSelect 里也拦了）
+  if (dragInfo.value) {
+    dragInfo.value = null;
+    event.stopPropagation();
+    return;
+  }
   panning = false;
+}
+/** 拖拽期间持续上报位置（父组件直接改 layout，图即时刷新）。moved 标记用于松手时区分点击与拖动。 */
+function onDragUpdate(event: PointerEvent) {
+  const drag = dragInfo.value;
+  if (!drag) return;
+  const point = svgPoint(event);
+  if (Math.abs(point.x - drag.startX) > 2 || Math.abs(point.y - drag.startY) > 2) drag.moved = true;
+  emit('nodeMove', drag.key, Math.max(0, Math.round(drag.originX + (point.x - drag.startX))), Math.max(0, Math.round(drag.originY + (point.y - drag.startY))));
 }
 
 function pill(type: string) {
@@ -132,6 +177,11 @@ function labelWidth(label: string) {
   return Math.max(28, label.length * 12 + 10);
 }
 function onSelect(key: string) {
+  // 拖动过的节点松手不算点击选中，避免拖完弹出属性抽屉
+  if (dragInfo.value?.moved) {
+    dragInfo.value = null;
+    return;
+  }
   emit('select', key);
 }
 </script>
@@ -143,6 +193,8 @@ function onSelect(key: string) {
 .zoom-label { color: var(--td-text-color-secondary); font-size: 12px; }
 .canvas { overflow: auto; padding-bottom: 4px; }
 .canvas.pannable { cursor: grab; touch-action: none; }
+.canvas.dragging { cursor: grabbing; }
+.node.draggable { cursor: move; }
 .edge-hit { cursor: pointer; }
 .edge-selected { stroke: #0052d9; stroke-width: 2.5; }
 .empty { margin: 8px 0; color: var(--td-text-color-secondary); }

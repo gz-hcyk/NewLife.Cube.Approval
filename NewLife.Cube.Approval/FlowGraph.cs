@@ -15,6 +15,23 @@ public sealed class FlowGraph
     /// <summary>连线。</summary>
     public List<FlowEdge> Edges { get; set; } = [];
 
+    /// <summary>
+    /// 手动布局坐标（设计器拖拽）：节点键 → {x,y}。不参与校验，运行时完全忽略，
+    /// 仅供设计页还原画布位置。为空时序列化省略键，保持旧草稿 diff 干净。
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<String, NodePoint>? Layout { get; set; }
+
+    /// <summary>一个手动布局坐标。</summary>
+    public sealed class NodePoint
+    {
+        /// <summary>横坐标。</summary>
+        public Double X { get; set; }
+
+        /// <summary>纵坐标。</summary>
+        public Double Y { get; set; }
+    }
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -42,6 +59,128 @@ public sealed class FlowGraph
 
     /// <summary>序列化，供草稿保存。</summary>
     public String ToJson() => JsonSerializer.Serialize(this, JsonOptions);
+
+    /// <summary>
+    /// 收集全部校验错误而不抛异常。设计器「即时校验」用：返回带节点/连线定位的错误清单，
+    /// 前端点错误项直接跳到对应抽屉。与 <see cref="Validate"/> 同一套规则，只是不短路。
+    /// </summary>
+    public List<(String Scope, String Key, String Message)> CollectErrors()
+    {
+        var errors = new List<(String, String, String)>();
+        void Add(String scope, String key, String message) => errors.Add((scope, key, message));
+
+        if (Nodes.Count == 0) Add("graph", "", "流程没有节点");
+        var keys = new HashSet<String>(StringComparer.Ordinal);
+        foreach (var node in Nodes)
+        {
+            if (node.Key.IsNullOrEmpty()) { Add("node", "", "节点键不能为空"); continue; }
+            if (!keys.Add(node.Key)) { Add("node", node.Key, "节点键重复"); continue; }
+            if (node.Name.IsNullOrEmpty()) node.Name = node.Key;
+            node.Type = (node.Type ?? "").Trim().ToLowerInvariant();
+            if (node.Type is not ("start" or "approve" or "end" or "cc" or "exclusive" or "parallel"))
+                Add("node", node.Key, "节点类型不支持：" + node.Type);
+            if (node.Type is "approve" or "cc")
+            {
+                var kind = node.Assignee?.Type?.Trim() ?? "";
+                if (kind is not ("user" or "role" or "deptManager" or "subjectCounselor" or "applicant" or "deptMember" or "starterPick" or "formContact" or "roleDept"))
+                    Add("node", node.Key, "节点办理人规则不合法：" + kind);
+                if (kind == "user" && (node.Assignee?.UserIds.Count(id => id > 0) ?? 0) == 0)
+                    Add("node", node.Key, "指定成员必须选择至少一名用户");
+                if (kind == "role" && (node.Assignee?.RoleIds.Count(id => id > 0) ?? 0) == 0)
+                    Add("node", node.Key, "指定角色必须选择至少一个角色");
+                if (kind == "deptMember" && (node.Assignee?.Departments().Count ?? 0) == 0)
+                    Add("node", node.Key, "指定部门成员必须选择部门");
+                if (kind == "formContact" && node.Assignee?.Field.IsNullOrEmpty() != false)
+                    Add("node", node.Key, "表单内联系人必须指定字段");
+                if (kind == "roleDept" && (node.Assignee?.RoleIds.Count(id => id > 0) ?? 0) == 0)
+                    Add("node", node.Key, "角色与部门交集必须选择角色");
+                if (kind == "roleDept" && (node.Assignee?.Departments().Count ?? 0) == 0)
+                    Add("node", node.Key, "角色与部门交集必须选择部门");
+            }
+
+            var fieldKeys = new HashSet<String>(StringComparer.Ordinal);
+            foreach (var field in node.Fields)
+            {
+                if (field.Key.IsNullOrEmpty() || !fieldKeys.Add(field.Key))
+                    Add("node", node.Key, "节点字段权限重复或为空：" + field.Key);
+                var access = (field.Access ?? "").Trim().ToLowerInvariant();
+                if (access is not ("editable" or "readonly" or "hidden"))
+                    Add("node", node.Key, "字段权限不合法：" + field.Key);
+                else field.Access = access;
+            }
+        }
+
+        if (Nodes.Count > 0 && Nodes.Count(e => e.Type == "start") != 1)
+            Add("graph", "", "流程必须有且只有一个开始节点");
+        if (Nodes.Count > 0 && !Nodes.Any(e => e.Type == "end"))
+            Add("graph", "", "流程至少要有一个结束节点");
+
+        var index = 0;
+        foreach (var edge in Edges)
+        {
+            index++;
+            if (edge.Key.IsNullOrEmpty()) edge.Key = "e" + index;
+            if (edge.From.IsNullOrEmpty() || edge.To.IsNullOrEmpty())
+            { Add("edge", edge.Key, "连线两端不能为空"); continue; }
+            if (!keys.Contains(edge.From) || !keys.Contains(edge.To))
+                Add("edge", edge.Key, "连线指向了不存在的节点");
+        }
+
+        if (Edges.Select(e => e.Key).Distinct(StringComparer.Ordinal).Count() != Edges.Count)
+            Add("graph", "", "连线键重复");
+
+        if (keys.Count > 0 && Nodes.Any(e => e.Type == "start"))
+        {
+            var start = Nodes.First(e => e.Type == "start").Key;
+            var seen = new HashSet<String>(StringComparer.Ordinal);
+            var stack = new Stack<String>();
+            stack.Push(start);
+            while (stack.Count > 0)
+            {
+                var key = stack.Pop();
+                if (!seen.Add(key)) continue;
+                foreach (var edge in Edges.Where(e => e.From == key))
+                    stack.Push(edge.To);
+            }
+
+            foreach (var missed in Nodes.Where(e => !seen.Contains(e.Key)).Select(e => e.Key))
+                Add("node", missed, "有节点从开始节点不可达");
+        }
+
+        foreach (var node in Nodes.Where(e => e.Type == "exclusive"))
+        {
+            var outs = Edges.Where(e => e.From == node.Key).ToList();
+            if (outs.Count(e => e.Default) != 1)
+                Add("node", node.Key, "排他网关必须恰好有一条默认出线");
+            foreach (var edge in outs.Where(e => !e.Default && e.Condition == null))
+                Add("edge", edge.Key, "排他网关的非默认出线必须有条件");
+            foreach (var edge in outs.Where(e => !e.Default && e.Condition != null))
+            {
+                try { CheckCondition(edge.Condition!, edge.Key); }
+                catch (ApprovalException ex) { Add("edge", edge.Key, ex.Message); }
+            }
+        }
+
+        foreach (var node in Nodes.Where(e => e.Type == "parallel"))
+        {
+            var outs = Edges.Count(e => e.From == node.Key);
+            var ins = Edges.Count(e => e.To == node.Key);
+            if (outs >= 2 && ins >= 2) Add("node", node.Key, "并行网关不能同时分支和汇聚");
+            if (outs < 2 && ins < 2) Add("node", node.Key, "并行网关必须是分支或汇聚");
+        }
+
+        try { CheckParallelPairs(); }
+        catch (ApprovalException ex) { Add("graph", "", ex.Message); }
+
+        return errors;
+    }
+
+    /// <summary>校验并返回节点键集合（校验通过时为全量节点键）。</summary>
+    public Boolean TryValidate(out List<(String Scope, String Key, String Message)> errors)
+    {
+        errors = CollectErrors();
+        return errors.Count == 0;
+    }
 
     /// <summary>发布前校验。会签、依次审批允许保存，不在这里拒绝。</summary>
     public void Validate()

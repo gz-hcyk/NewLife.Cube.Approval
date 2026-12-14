@@ -9,7 +9,7 @@
 
     <t-drawer v-model:visible="openEditor" :header="currentName" size="1100px" :close-btn="true">
       <t-alert v-if="errorText" theme="error" class="gap" :close="true" @close="errorText = ''">{{ errorText }}</t-alert>
-      <p class="hint">流程图只展示结构。点节点打开属性，点连线改条件。用工具栏增删后图会立刻刷新。不能在图上拖拽。</p>
+      <p class="hint">拖拽节点调整位置（随草稿保存）。点节点打开属性，点连线改条件。Ctrl+Z 撤销，Ctrl+Shift+Z 重做。</p>
       <div class="toolbar">
         <t-button size="small" variant="outline" @click="addNode('approve')">添加审批</t-button>
         <t-button size="small" variant="outline" @click="addNode('cc')">添加抄送</t-button>
@@ -18,14 +18,35 @@
         <t-button size="small" variant="outline" @click="addNode('end')">添加结束</t-button>
         <t-button size="small" variant="outline" @click="addNode('start')">添加开始</t-button>
         <t-button size="small" variant="outline" @click="addEdge">添加连线</t-button>
+        <t-button size="small" variant="outline" @click="duplicateNode">复制选中节点</t-button>
+        <t-button size="small" variant="outline" :disabled="!canUndo" @click="undo">撤销</t-button>
+        <t-button size="small" variant="outline" :disabled="!canRedo" @click="redo">重做</t-button>
+        <t-button size="small" variant="outline" :loading="checking" @click="checkNow">校验</t-button>
+        <t-button size="small" variant="outline" @click="previewOpen = true">预览办理人</t-button>
+        <t-button v-if="hasLayout" size="small" variant="text" theme="danger" @click="clearLayout">重置布局</t-button>
       </div>
+      <t-alert v-if="checkResult" :theme="checkResult.valid ? 'success' : 'warning'" class="gap" :close="true" @close="checkResult = null">
+        <template v-if="checkResult.valid">校验通过，可以保存或发布。</template>
+        <ul v-else class="check-list" data-check-errors>
+          <li v-for="(item, index) in checkResult.errors" :key="index" class="check-item" @click="jumpToError(item)">
+            <t-tag size="small" :theme="item.scope === 'node' ? 'primary' : item.scope === 'edge' ? 'warning' : 'danger'">
+              {{ item.scope === 'node' ? `节点 ${item.key || '未命名'}` : item.scope === 'edge' ? `连线 ${item.key}` : '整体' }}
+            </t-tag>
+            {{ item.message }}
+          </li>
+        </ul>
+      </t-alert>
       <flow-chart
+        ref="chartRef"
         :nodes="chartNodes"
         :edges="chartEdges"
         :selected="selectedKey"
         :selected-edge="edgeKey"
+        :layout="nodeLayout"
+        draggable
         zoomable
         canvas-max-height="560px"
+        @node-move="onNodeMove"
         @select="select"
         @select-edge="openEdge"
       />
@@ -141,15 +162,46 @@
         </div>
       </template>
     </t-dialog>
+
+    <t-dialog v-model:visible="previewOpen" header="预览办理人" width="640px" :footer="false">
+      <p class="hint">选一名模拟申请人试算各节点办理人。deptManager / roleDept / 部门成员这类规则当场看结果，不用发布后再验证。formContact 和该生辅导员需要表单值。</p>
+      <t-form label-width="96px">
+        <t-form-item label="模拟申请人">
+          <t-select v-model="previewApplicant" :options="userOptions" placeholder="选择用户" filterable />
+        </t-form-item>
+        <t-form-item label="辅导员编号">
+          <t-input v-model="previewCounselor" placeholder="counselorUserId，可留空" />
+        </t-form-item>
+        <t-form-item label="联系人编号">
+          <t-input v-model="previewContact" placeholder="表单内联系人字段值（用户编号），可留空" />
+        </t-form-item>
+        <div class="actions">
+          <t-button theme="primary" :loading="previewing" :disabled="!previewApplicant" @click="runPreview">试算</t-button>
+        </div>
+      </t-form>
+      <div v-if="previewRows.length" class="preview-list" data-assignee-preview>
+        <div v-for="row in previewRows" :key="row.nodeKey" class="preview-node" :class="{ 'preview-warn': !!row.warning }">
+          <div class="preview-head">
+            <span class="preview-name">{{ row.nodeName }}</span>
+            <t-tag size="small" variant="light">{{ row.type === 'approve' ? '审批' : '抄送' }}</t-tag>
+            <span v-if="row.warning" class="preview-warning">{{ row.warning }}</span>
+          </div>
+          <div class="preview-users">
+            <t-tag v-for="person in row.users" :key="person.id" size="small">{{ person.name }}</t-tag>
+            <span v-if="!row.users.length && !row.warning" class="preview-empty">（无人）</span>
+          </div>
+        </div>
+      </div>
+    </t-dialog>
   </t-card>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { MessagePlugin } from 'tdesign-vue-next';
 import { getApi, postApi, type ApiEnvelope } from '@/api/http';
 import FlowChart from './FlowChart.vue';
-import { edgeCaption, type ChartEdge, type ChartNode } from './flowChart';
+import { edgeCaption, type ChartEdge, type ChartNode, type NodeLayout } from './flowChart';
 
 defineProps<{ area?: string; controller?: string; title?: string }>();
 
@@ -185,6 +237,15 @@ interface DesignBody {
   id: number; name: string; definition?: string; publishedVersion?: number;
   formFields?: FormField[]; users?: Named[]; roles?: Named[]; departments?: Named[];
 }
+/** 校验接口的错误条目：scope 定位 graph/node/edge。 */
+interface CheckError { scope: string; key: string; message: string }
+interface CheckResult { valid: boolean; errors: CheckError[] }
+/** 试算结果的一行。 */
+interface PreviewRow {
+  nodeKey: string; nodeName: string; type: string; assigneeType?: string;
+  warning?: string | null;
+  users: { id: number; name: string }[];
+}
 
 const processes = ref<ProcessRow[]>([]);
 const nodes = ref<NodeRow[]>([]);
@@ -203,6 +264,23 @@ const loading = ref(false);
 const saving = ref(false);
 const openEditor = ref(false);
 const errorText = ref('');
+/** 手动布局：节点键 → 坐标。保存草稿时写进 definition.layout，运行时忽略。 */
+const nodeLayout = ref<NodeLayout>({});
+/** 编辑快照栈（撤销/重做）。快照只存 nodes/edges/layout 三元组，loadGraph 时清空。 */
+const undoStack: Array<{ nodes: NodeRow[]; edges: EdgeRow[]; layout: NodeLayout }> = [];
+const redoStack: Array<{ nodes: NodeRow[]; edges: EdgeRow[]; layout: NodeLayout }> = [];
+const UNDO_LIMIT = 30;
+/** 即时校验结果。 */
+const checkResult = ref<CheckResult | null>(null);
+const checking = ref(false);
+/** 办理人试算。 */
+const previewOpen = ref(false);
+const previewApplicant = ref<number | undefined>();
+const previewCounselor = ref('');
+const previewContact = ref('');
+const previewing = ref(false);
+const previewRows = ref<PreviewRow[]>([]);
+const chartRef = ref<InstanceType<typeof FlowChart> | null>(null);
 
 const columns = [
   { colKey: 'categoryName', title: '分类' },
@@ -353,7 +431,7 @@ async function load() {
   }
 }
 function loadGraph(definition: string) {
-  const parsed = JSON.parse(definition || '{}') as { nodes?: RawNode[]; edges?: RawEdge[] };
+  const parsed = JSON.parse(definition || '{}') as { nodes?: RawNode[]; edges?: RawEdge[]; layout?: NodeLayout };
   nodes.value = (parsed.nodes || []).map((node) => ({
     key: node.key,
     type: node.type,
@@ -393,10 +471,15 @@ function loadGraph(definition: string) {
         : [],
     };
   });
+  nodeLayout.value = parsed.layout && typeof parsed.layout === 'object' ? { ...parsed.layout } : {};
   selectedKey.value = '';
   edgeKey.value = '';
   nodeEditorOpen.value = false;
   edgeEditorOpen.value = false;
+  checkResult.value = null;
+  previewRows.value = [];
+  undoStack.length = 0;
+  redoStack.length = 0;
 }
 async function open(row: ProcessRow) {
   errorText.value = '';
@@ -449,6 +532,7 @@ function addNode(type: string) {
     errorText.value = '流程只能有一个开始节点';
     return;
   }
+  pushUndo();
   const names: Record<string, string> = { start: '开始', approve: '审批', cc: '抄送', end: '结束' };
   const node = makeNode(type, names[type] || type);
   if (type === 'cc') node.assignee.type = 'user';
@@ -456,6 +540,7 @@ function addNode(type: string) {
   select(node.key);
 }
 function addExclusive() {
+  pushUndo();
   const node = makeNode('exclusive', '排他');
   const end = nodes.value.find((item) => item.type === 'end');
   nodes.value.push(node);
@@ -465,6 +550,7 @@ function addExclusive() {
   select(node.key);
 }
 function addParallel() {
+  pushUndo();
   const split = makeNode('parallel', '并行分支');
   const join = makeNode('parallel', '并行汇聚');
   nodes.value.push(split, join);
@@ -482,14 +568,21 @@ function move(key: string, step: number) {
   nodes.value = copy;
 }
 function removeNode(key: string) {
+  pushUndo();
   nodes.value = nodes.value.filter((node) => node.key !== key);
   edges.value = edges.value.filter((edge) => edge.from !== key && edge.to !== key);
+  if (nodeLayout.value[key]) {
+    const next = { ...nodeLayout.value };
+    delete next[key];
+    nodeLayout.value = next;
+  }
   if (selectedKey.value === key) {
     selectedKey.value = '';
     nodeEditorOpen.value = false;
   }
 }
 function addEdge() {
+  pushUndo();
   const from = nodes.value[0]?.key || '';
   const to = nodes.value[1]?.key || from;
   const edge = blankEdge(from, to);
@@ -497,6 +590,7 @@ function addEdge() {
   openEdge(edge.key);
 }
 function removeEdge(key: string) {
+  pushUndo();
   edges.value = edges.value.filter((edge) => edge.key !== key);
   if (edgeKey.value === key) {
     edgeKey.value = '';
@@ -548,7 +642,7 @@ function conditionPayload(edge: EdgeRow): Record<string, unknown> | undefined {
 }
 
 function payload() {
-  return JSON.stringify({
+  const body: Record<string, unknown> = {
     nodes: nodes.value.map((node) => ({
       key: node.key,
       type: node.type,
@@ -573,7 +667,166 @@ function payload() {
       priority: Number(edge.priority || 0),
       condition: edge.isDefault ? undefined : conditionPayload(edge),
     })),
-  });
+  };
+  // 手动布局只在有坐标时写入；运行时与校验都忽略 layout 段
+  if (Object.keys(nodeLayout.value).length) body.layout = nodeLayout.value;
+  return JSON.stringify(body);
+}
+
+// ── 撤销 / 重做 ───────────────────────────────────────────────
+/** 深拷贝快照。ref 数组直接展开即可（值对象都是平的或数组）。 */
+function snapshot() {
+  return {
+    nodes: nodes.value.map((node) => ({
+      ...node,
+      assignee: { ...node.assignee, userIds: [...node.assignee.userIds], roleIds: [...node.assignee.roleIds] },
+      fields: node.fields.map((field) => ({ ...field })),
+    })),
+    edges: edges.value.map((edge) => ({ ...edge, items: edge.items.map((item) => ({ ...item })) })),
+    layout: { ...nodeLayout.value },
+  };
+}
+type Snapshot = ReturnType<typeof snapshot>;
+/** 结构性改动（增删节点/连线/复制/重排）前调用；拖拽结束也调用。 */
+function pushUndo() {
+  undoStack.push(snapshot());
+  if (undoStack.length > UNDO_LIMIT) undoStack.shift();
+  redoStack.length = 0;
+}
+const canUndo = computed(() => undoStack.length > 0);
+const canRedo = computed(() => redoStack.length > 0);
+function applySnapshot(state: Snapshot) {
+  nodes.value = state.nodes;
+  edges.value = state.edges;
+  nodeLayout.value = state.layout;
+  // 当前选中对象可能已被撤销掉，失效时关抽屉
+  if (selectedKey.value && !nodes.value.some((node) => node.key === selectedKey.value)) {
+    selectedKey.value = '';
+    nodeEditorOpen.value = false;
+  }
+  if (edgeKey.value && !edges.value.some((edge) => edge.key === edgeKey.value)) {
+    edgeKey.value = '';
+    edgeEditorOpen.value = false;
+  }
+}
+function undo() {
+  const previous = undoStack.pop();
+  if (!previous) return;
+  redoStack.push(snapshot());
+  applySnapshot(previous);
+}
+function redo() {
+  const next = redoStack.pop();
+  if (!next) return;
+  undoStack.push(snapshot());
+  applySnapshot(next);
+}
+function onKeydown(event: KeyboardEvent) {
+  // 抽屉打开时才接管快捷键；输入框里打字不触发
+  if (!openEditor.value) return;
+  const target = event.target as HTMLElement | null;
+  if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+  if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'z') {
+    event.preventDefault();
+    undo();
+  } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'z') {
+    event.preventDefault();
+    redo();
+  }
+}
+onMounted(() => window.addEventListener('keydown', onKeydown));
+onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
+
+// ── 拖拽布局 ───────────────────────────────────────────────────
+const hasLayout = computed(() => Object.keys(nodeLayout.value).length > 0);
+/** 拖动结束才推快照：拖动过程中的连续上报不产生历史（起点快照在 pointerdown 时拿不到，改为拖前记录一次）。 */
+let dragSnapshotTaken = false;
+function onNodeMove(key: string, x: number, y: number) {
+  if (!dragSnapshotTaken) {
+    pushUndo();
+    dragSnapshotTaken = true;
+    // 拖完松手后复位标记（下一个 pointerdown 重新记录）
+    window.setTimeout(() => { dragSnapshotTaken = false; }, 0);
+  }
+  nodeLayout.value = { ...nodeLayout.value, [key]: { x, y } };
+}
+function clearLayout() {
+  pushUndo();
+  nodeLayout.value = {};
+}
+
+// ── 即时校验 ───────────────────────────────────────────────────
+async function checkNow() {
+  if (!currentId.value) return;
+  checking.value = true;
+  try {
+    checkResult.value = await unwrap(postApi<CheckResult>('/ApprovalAdmin/Process/ValidateDesign', { id: currentId.value, content: payload() }));
+  } catch (error) {
+    fail(error);
+  } finally {
+    checking.value = false;
+  }
+}
+/** 点错误条目跳到对应节点抽屉或连线对话框。 */
+function jumpToError(item: CheckError) {
+  if (item.scope === 'node' && item.key) select(item.key);
+  else if (item.scope === 'edge' && item.key) openEdge(item.key);
+}
+
+// ── 办理人试算 ───────────────────────────────────────────────
+async function runPreview() {
+  if (!currentId.value || !previewApplicant.value) return;
+  previewing.value = true;
+  previewRows.value = [];
+  try {
+    // 模拟表单值：辅导员 + 表单内联系人（formContact 字段名从节点规则里猜，通常是 field 配置）
+    const formData: Record<string, number> = {};
+    const counselor = Number(previewCounselor.value.trim());
+    if (counselor > 0) formData.counselorUserId = counselor;
+    const contact = Number(previewContact.value.trim());
+    if (contact > 0) {
+      // 找 formContact 规则的字段名，找不到就两个常见键都塞
+      const contactFields = nodes.value
+        .filter((node) => node.assignee.type === 'formContact' && node.assignee.field)
+        .map((node) => node.assignee.field);
+      (contactFields.length ? contactFields : ['contactUserId']).forEach((field) => { formData[field] = contact; });
+    }
+    const result = await unwrap(postApi<{ nodes: PreviewRow[] }>('/ApprovalAdmin/Process/PreviewAssignees', {
+      id: currentId.value,
+      content: payload(),
+      applicantUserId: previewApplicant.value,
+      formData: JSON.stringify(formData),
+    }));
+    previewRows.value = result?.nodes || [];
+  } catch (error) {
+    fail(error);
+  } finally {
+    previewing.value = false;
+  }
+}
+
+// ── 节点复制 ───────────────────────────────────────────────────
+function duplicateNode() {
+  const source = selected.value;
+  if (!source) {
+    MessagePlugin.warning('先选中一个节点再复制');
+    return;
+  }
+  pushUndo();
+  let suffix = 2;
+  let key = source.key + suffix;
+  const used = new Set(nodes.value.map((node) => node.key));
+  while (used.has(key)) key = source.key + ++suffix;
+  const copy: NodeRow = {
+    key,
+    type: source.type,
+    name: source.name + ' 副本',
+    mode: source.mode,
+    assignee: { ...source.assignee, userIds: [...source.assignee.userIds], roleIds: [...source.assignee.roleIds] },
+    fields: source.fields.map((field) => ({ ...field })),
+  };
+  nodes.value.push(copy);
+  select(copy.key);
 }
 async function save() {
   errorText.value = '';
@@ -616,4 +869,17 @@ load();
 .gap { margin-bottom: 12px; }
 .text-btn { border: 0; background: transparent; color: var(--td-brand-color); cursor: pointer; padding: 0 4px; }
 .text-btn.danger { color: var(--td-error-color); }
+.check-list { margin: 0; padding-left: 0; list-style: none; max-height: 220px; overflow: auto; }
+.check-item { display: flex; align-items: center; gap: 8px; padding: 3px 0; cursor: pointer; }
+.check-item:hover { background: var(--td-bg-color-container-hover); }
+.preview-list { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+.preview-node { border: 1px solid var(--td-component-border); border-radius: 4px; padding: 8px; }
+.preview-node.preview-warn { border-color: var(--td-warning-color); }
+.preview-head { display: flex; align-items: center; gap: 8px; }
+.preview-name { font-weight: 600; }
+.preview-warning { color: var(--td-warning-color); font-size: 12px; }
+.preview-users { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px; }
+.preview-empty { color: var(--td-text-color-placeholder); font-size: 12px; }
+.cond-list { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.cond-line { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, .8fr) minmax(0, 1fr) auto; gap: 6px; align-items: center; }
 </style>
