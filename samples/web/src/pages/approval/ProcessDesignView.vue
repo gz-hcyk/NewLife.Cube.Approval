@@ -576,19 +576,32 @@ function removeNode(key: string) {
   const downstream = edges.value.filter((edge) => edge.from === key);
   nodes.value = nodes.value.filter((item) => item.key !== key);
 
-  // 链中节点（一进一出）删除后自动续接：前驱直连后继，流程不断链。
-  // 网关相关的出线不自动接——排他出线带条件、并行必须配对，直连会破坏校验。
-  const isChain = upstream.length === 1 && downstream.length === 1;
-  const gatewayTouch = node?.type === 'exclusive' || node?.type === 'parallel'
-    || upstream[0] && ['exclusive', 'parallel'].includes(nodes.value.find((item) => item.key === upstream[0].from)?.type || '')
-    || downstream[0] && ['exclusive', 'parallel'].includes(nodes.value.find((item) => item.key === downstream[0].to)?.type || '');
-  if (isChain && !gatewayTouch) {
-    const from = upstream[0].from;
-    const to = downstream[0].to;
-    if (from !== to) edges.value.push(blankEdge(from, to));
-    MessagePlugin.success(`已删除「${node?.name || key}」，前后节点已自动续接`);
-  } else if (isChain && gatewayTouch) {
-    MessagePlugin.info('涉及网关的连线不自动续接，请用连线编辑器手动补线');
+  const typeOf = (nodeKey?: string) => nodes.value.find((item) => item.key === nodeKey)?.type || '';
+  const gatewayNode = node?.type === 'exclusive' || node?.type === 'parallel';
+
+  // 情形一：链中节点（一进一出）删除后前驱直连后继，流程不断链。
+  // 情形二：汇合点（M 进 1 出）删除后 M 个前驱全部直连唯一后继——每个分支都流向后继，
+  //   与排他分支汇合的合法形态一致，无歧义。
+  // 网关相关出线不自动接——排他出线带条件、并行必须配对，直连会破坏校验。
+  const chain = upstream.length === 1 && downstream.length === 1;
+  const merge = upstream.length > 1 && downstream.length === 1;
+  if (chain || merge) {
+    // 出线那边涉及网关就不自动接（含被删节点本身是网关——排他/并行删掉后 M 条进线怎么走说不清）
+    const gatewayOut = gatewayNode
+      || ['exclusive', 'parallel'].includes(typeOf(downstream[0].to));
+    // 一进一出时还要看入线那侧：前驱是网关的出线同样不能自动接
+    const gatewayIn = chain && ['exclusive', 'parallel'].includes(typeOf(upstream[0].from));
+    if (gatewayOut || gatewayIn) {
+      MessagePlugin.info('涉及网关的连线不自动续接，请用连线编辑器手动补线');
+    } else {
+      const to = downstream[0].to;
+      const relinked = upstream
+        .map((edge) => edge.from)
+        .filter((from) => from !== to)
+        .map((from) => blankEdge(from, to));
+      edges.value.push(...relinked);
+      MessagePlugin.success(`已删除「${node?.name || key}」，${relinked.length} 条前后连线已自动续接`);
+    }
   }
 
   edges.value = edges.value.filter((edge) => edge.from !== key && edge.to !== key);
