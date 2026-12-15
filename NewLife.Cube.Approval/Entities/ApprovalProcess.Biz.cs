@@ -1,5 +1,6 @@
 ﻿using System.Text.Json;
 using NewLife;
+using NewLife.Log;
 using XCode;
 using XCode.Membership;
 
@@ -53,15 +54,73 @@ public partial class ApprovalProcess : Entity<ApprovalProcess>
                 FormVersionId = 0,
             };
             draft.Insert();
+            WriteDesignLog("新建草稿", $"首次保存，{graph.Nodes.Count} 个节点", draft.Id);
             return draft;
         }
 
         if (draft.Status != VersionStatus.Draft)
             throw new ApprovalException(4091, "当前流程草稿不可修改");
+
+        // 审计：对比旧草稿生成编辑摘要（删除/新增的节点与连线），旧内容在覆盖前取出
+        var oldGraph = FlowGraph.Parse(draft.Definition);
         draft.Definition = json;
         draft.NodeCount = graph.Nodes.Count;
         draft.Update();
+        WriteDesignLog("保存草稿", DiffSummary(oldGraph, graph), draft.Id);
         return draft;
+    }
+
+    /// <summary>
+    /// 设计审计：写 Cube 内置日志（Membership.Log）。分类「流程设计」，LinkID 指向草稿版本行，
+    /// 后台「日志」页按分类/动作/时间/用户直接筛选。跨库（Membership）不进审批事务，
+    /// 失败只记 XTrace 不阻断保存——与引擎不变量「跨库动作隔离」同口径。
+    /// </summary>
+    private void WriteDesignLog(String action, String remark, Int64 linkId)
+    {
+        try
+        {
+            var log = new XCode.Membership.Log
+            {
+                Category = "流程设计",
+                Action = action,
+                Success = true,
+                LinkID = linkId,
+                Remark = remark,
+            };
+            log.Insert();
+        }
+        catch (Exception ex)
+        {
+            XTrace.WriteLine("设计审计日志写入失败：" + ex.Message);
+        }
+    }
+
+    /// <summary>对比新旧流程图，生成节点/连线增删摘要。无变化返回占位说明。</summary>
+    private static String DiffSummary(FlowGraph oldGraph, FlowGraph newGraph)
+    {
+        var parts = new List<String>();
+
+        var oldNodes = oldGraph.Nodes.ToDictionary(e => e.Key, e => e, StringComparer.Ordinal);
+        var newNodes = newGraph.Nodes.ToDictionary(e => e.Key, e => e, StringComparer.Ordinal);
+        foreach (var removed in oldNodes.Values.Where(e => !newNodes.ContainsKey(e.Key)))
+            parts.Add($"删节点「{removed.Name}」({removed.Key})");
+        foreach (var added in newNodes.Values.Where(e => !oldNodes.ContainsKey(e.Key)))
+            parts.Add($"加节点「{added.Name}」({added.Key})");
+        // 改名不改键的节点也提示，方便核对「删掉的是哪个」
+        foreach (var changed in newNodes.Values.Where(e => oldNodes.TryGetValue(e.Key, out var old) && old.Name != e.Name))
+            parts.Add($"改节点名 {oldNodes[changed.Key].Name}→{changed.Name} ({changed.Key})");
+
+        var oldEdges = oldGraph.Edges.Select(e => (e.Key, e.From, e.To)).ToHashSet();
+        var newEdges = newGraph.Edges.Select(e => (e.Key, e.From, e.To)).ToHashSet();
+        foreach (var removed in oldEdges.Where(e => !newEdges.Contains(e)))
+            parts.Add($"删连线 {removed.From}→{removed.To}");
+        foreach (var added in newEdges.Where(e => !oldEdges.Contains(e)))
+            parts.Add($"加连线 {added.From}→{added.To}");
+
+        if (parts.Count == 0) return "结构无变化（仅布局或属性调整）";
+        // Remark 有长度上限，截断保头尾
+        var text = string.Join("；", parts);
+        return text.Length > 400 ? text[..400] + "…" : text;
     }
 
     /// <summary>发布草稿：绑定已发布表单版本，写入不可变节点和连线。</summary>
@@ -128,6 +187,9 @@ public partial class ApprovalProcess : Entity<ApprovalProcess>
             ApprovalTransition.Meta.Cache?.Clear("publish", true);
             ApprovalTransition.Meta.SingleCache.Clear("publish");
         }
+
+        // 审计在事务提交之后：发布是里程碑动作，成败都要可查（跨库不回滚）
+        WriteDesignLog("发布", $"流程发布为 v{next}，{graph.Nodes.Count} 个节点", draft.Id);
         return draft;
     }
 
