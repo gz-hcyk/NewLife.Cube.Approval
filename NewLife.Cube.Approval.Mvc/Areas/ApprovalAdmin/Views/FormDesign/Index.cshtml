@@ -1,0 +1,488 @@
+@{
+    // 自包含设计页：不依赖宿主主题布局（WebApi 宿主无 Razor 布局体系），数据由页面 JS 调 /api JSON 接口。
+    Layout = null;
+    var formId = (int)ViewBag.FormId;
+    var formName = (string)ViewBag.FormName;
+    var formCode = (string)ViewBag.FormCode;
+    var schemaJson = System.Text.Json.JsonSerializer.Serialize((string)ViewBag.Schema);
+    var publishedVersion = (int)ViewBag.PublishedVersion;
+}
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>@formName · 表单设计</title>
+    <style>
+        :root { --border:#d4d4d8; --brand:#0052d9; --brand-light:#ecf2fe; --danger:#d54941; --muted:#8f8f8f; --bg:#f5f5f5; }
+        * { box-sizing: border-box; }
+        body { margin:0; font:13px/1.6 "Segoe UI","Microsoft YaHei",sans-serif; color:#333; background:var(--bg); }
+        .bar { display:flex; align-items:center; gap:12px; padding:10px 16px; background:#fff; border-bottom:1px solid var(--border); position:sticky; top:0; z-index:10; }
+        .bar h1 { font-size:16px; margin:0; font-weight:600; }
+        .bar .code { color:var(--muted); font-size:12px; }
+        .bar .spacer { flex:1; }
+        .btn { border:1px solid var(--border); background:#fff; border-radius:4px; padding:5px 14px; cursor:pointer; font-size:13px; }
+        .btn:hover { border-color:var(--brand); color:var(--brand); }
+        .btn.primary { background:var(--brand); border-color:var(--brand); color:#fff; }
+        .btn.primary:hover { opacity:.9; }
+        .msg { font-size:12px; color:var(--danger); }
+        .msg.ok { color:#2ba472; }
+        .designer { display:grid; grid-template-columns:170px minmax(0,1fr) 320px; gap:14px; padding:14px 16px; align-items:start; }
+        .panel { background:#fff; border:1px solid var(--border); border-radius:6px; padding:12px; min-width:0; }
+        .panel-head { display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; gap:8px; }
+        .panel-title { font-weight:600; }
+        .tip-line { margin:0 0 8px; color:var(--muted); font-size:12px; }
+        .palette { list-style:none; margin:0; padding:0; display:flex; flex-wrap:wrap; gap:6px; }
+        .palette-item { width:100%; padding:6px 8px; border:1px dashed var(--border); border-radius:4px; cursor:grab; user-select:none; text-align:center; transition:border-color .15s, background .15s; }
+        .palette-item:hover { border-color:var(--brand); background:var(--brand-light); }
+        .tabs { display:flex; gap:2px; flex:1; }
+        .tab { padding:5px 14px; border:1px solid var(--border); border-bottom:none; border-radius:4px 4px 0 0; cursor:pointer; color:var(--muted); background:#fafafa; }
+        .tab.active { color:var(--brand); border-color:var(--brand); background:#fff; font-weight:600; }
+        .canvas { position:relative; min-height:320px; border:1px solid var(--border); border-radius:0 4px 4px 4px; padding:4px; }
+        .canvas-card { position:relative; padding:8px 10px; border:1px solid var(--border); border-radius:4px; cursor:grab; margin:4px 0; background:#fff; }
+        .canvas-card:hover { border-color:var(--brand); }
+        .canvas-card.active { border-color:var(--brand); background:var(--brand-light); }
+        .canvas-card.error .field-key { color:var(--danger); }
+        .canvas-card.drag-before { box-shadow:0 -2px 0 0 var(--brand); }
+        .canvas-card.drag-after { box-shadow:0 2px 0 0 var(--brand); }
+        .field-line { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+        .grip { color:#bbb; cursor:grab; letter-spacing:-2px; }
+        .field-label { font-weight:600; }
+        .field-type { margin-left:auto; color:var(--muted); font-size:12px; }
+        .field-key { color:var(--muted); font-size:12px; margin-top:2px; }
+        .field-ops { display:flex; gap:6px; margin-top:6px; }
+        .text-btn { border:0; background:transparent; color:var(--brand); cursor:pointer; padding:0 2px; font-size:12px; }
+        .text-btn.danger { color:var(--danger); }
+        .tag { font-size:11px; padding:0 5px; border-radius:3px; }
+        .tag.req { color:var(--danger); background:#fdece8; border:1px solid #f4c3bd; }
+        .tag.srch { color:#e37318; background:#fff3e8; border:1px solid #ffd8c6; }
+        .empty { color:var(--muted); margin:12px 4px; }
+        .props label { display:block; font-size:12px; color:var(--muted); margin:10px 0 3px; }
+        .props input[type=text], .props input[type=number], .props select { width:100%; padding:5px 8px; border:1px solid var(--border); border-radius:4px; font-size:13px; }
+        .props .switch-line { display:flex; align-items:center; gap:8px; margin-top:8px; }
+        .option-line { display:grid; grid-template-columns:1fr 1fr auto; gap:6px; margin-bottom:6px; }
+        .preview-head { display:flex; align-items:center; gap:10px; margin-bottom:10px; }
+        .seg { display:flex; border:1px solid var(--border); border-radius:4px; overflow:hidden; }
+        .seg button { border:0; background:#fff; padding:4px 12px; cursor:pointer; font-size:12px; color:var(--muted); }
+        .seg button.active { background:var(--brand); color:#fff; }
+        .preview-pc { border:1px dashed var(--border); border-radius:6px; padding:12px; }
+        .pv-row { display:grid; grid-template-columns:104px 1fr; gap:0; align-items:start; margin-bottom:12px; }
+        .pv-label { text-align:right; padding-right:12px; }
+        .pv-ctrl { border:1px solid var(--border); border-radius:4px; padding:5px 10px; min-height:30px; color:var(--muted); background:#fafafa; }
+        .pv-hint { color:var(--muted); font-size:12px; margin-top:2px; }
+        .phone-wrap { display:flex; justify-content:center; padding:8px 0; }
+        .phone { width:390px; max-width:100%; border:8px solid #d4d4d8; border-radius:24px; overflow:hidden; background:#fff; box-shadow:0 4px 16px rgba(0,0,0,.08); }
+        .phone-bar { padding:8px 12px; background:var(--brand-light); border-bottom:1px solid var(--border); text-align:center; font-weight:600; }
+        .phone-body { padding:12px; max-height:480px; overflow:auto; }
+        .m-item { margin-bottom:14px; }
+        .m-label { font-size:13px; margin-bottom:4px; display:flex; align-items:center; gap:4px; }
+        .m-ctrl { width:100%; border:1px solid var(--border); border-radius:4px; padding:6px 10px; min-height:32px; color:var(--muted); background:#fafafa; }
+        .m-hint { color:var(--muted); font-size:12px; margin-top:2px; }
+        .json-box { margin-top:12px; }
+        .json-box summary { cursor:pointer; color:var(--muted); font-size:12px; }
+        .json { margin:8px 0 0; font-size:12px; max-height:240px; overflow:auto; white-space:pre-wrap; word-break:break-all; background:#fafafa; padding:8px; border-radius:4px; }
+        .error-line { color:var(--danger); font-size:12px; margin-top:8px; }
+        @@media (max-width:1200px) { .designer { grid-template-columns:1fr; } }
+    </style>
+</head>
+<body>
+<div class="bar">
+    <h1>@formName</h1>
+    <span class="code">@formCode</span>
+    <span class="code">已发布版本：@(publishedVersion > 0 ? publishedVersion.ToString() : "未发布")</span>
+    <span class="spacer"></span>
+    <span id="msg" class="msg"></span>
+    <button class="btn" id="btn-save" type="button">保存草稿</button>
+    <button class="btn primary" id="btn-publish" type="button">发布</button>
+</div>
+<div class="designer">
+    <div class="panel">
+        <div class="panel-head"><span class="panel-title">字段类型</span></div>
+        <p class="tip-line">拖到画布添加；画布内拖动排序。</p>
+        <ul class="palette" id="palette">
+            @* 与后端 FormSchema.Types、前端 formField.ts 一一对应的 10 类字段 *@
+            <li class="palette-item" draggable="true" data-type="text">单行文本</li>
+            <li class="palette-item" draggable="true" data-type="textarea">多行文本</li>
+            <li class="palette-item" draggable="true" data-type="number">数字</li>
+            <li class="palette-item" draggable="true" data-type="amount">金额</li>
+            <li class="palette-item" draggable="true" data-type="date">日期</li>
+            <li class="palette-item" draggable="true" data-type="select">下拉单选</li>
+            <li class="palette-item" draggable="true" data-type="multiSelect">下拉多选</li>
+            <li class="palette-item" draggable="true" data-type="user">用户</li>
+            <li class="palette-item" draggable="true" data-type="department">部门</li>
+            <li class="palette-item" draggable="true" data-type="switch">开关</li>
+        </ul>
+    </div>
+    <div class="panel">
+        <div class="tabs" id="tabs">
+            <div class="tab active" data-tab="design">设计</div>
+            <div class="tab" data-tab="pc">PC 预览</div>
+            <div class="tab" data-tab="h5">H5 预览</div>
+        </div>
+        <div class="canvas" id="canvas" data-tab-page="design"></div>
+        <div id="preview-pc" class="preview-pc" data-tab-page="pc" style="display:none"></div>
+        <div class="phone-wrap" id="preview-h5" data-tab-page="h5" style="display:none">
+            <div class="phone">
+                <div class="phone-bar">@formName</div>
+                <div class="phone-body" id="phone-body"></div>
+            </div>
+        </div>
+        <details class="json-box"><summary>生成的表单结构</summary><pre class="json" id="schema-json"></pre></details>
+    </div>
+    <div class="panel props" id="props">
+        <div class="panel-head"><span class="panel-title">属性</span></div>
+        <p class="empty">在画布选择字段后编辑属性。</p>
+    </div>
+</div>
+<script>
+(function () {
+    // ===== 与 Vue 版 formField.ts / 后端 FormSchema 保持一致的契约 =====
+    var TYPE_LABELS = { text:'单行文本', textarea:'多行文本', number:'数字', amount:'金额', date:'日期', select:'下拉单选', multiSelect:'下拉多选', user:'用户', department:'部门', switch:'开关' };
+    var KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+    var supportsDefault = function (t) { return t && ['user','department','multiSelect'].indexOf(t) < 0; };
+    function fieldError(f) {
+        var name = f.label || f.key || '未命名字段';
+        if (!String(f.key || '').trim()) return name + '：字段键不能为空';
+        if (!KEY_RE.test(String(f.key).trim())) return name + '：字段键只能用字母、数字和下划线，且不能以数字开头';
+        if (f.maxLength != null && f.maxLength < 0) return name + '：最大长度不能为负数';
+        if ((f.type === 'number' || f.type === 'amount') && f.min != null && f.max != null && f.min > f.max) return name + '：最小值大于最大值';
+        if (f.type === 'select' || f.type === 'multiSelect') {
+            var opts = f.options || [];
+            if (!opts.length) return name + '：下拉字段至少要有一个选项';
+            var vals = opts.map(function (o) { return String(o.value || '').trim(); }).filter(Boolean);
+            if (vals.length !== opts.length) return name + '：选项的提交值不能为空';
+            if (new Set(vals).size !== vals.length) return name + '：选项的提交值不能重复';
+        }
+        return '';
+    }
+    function firstError() {
+        for (var i = 0; i < fields.length; i++) { var m = fieldError(fields[i]); if (m) return m; }
+        if (!fields.length) return '至少要有一个字段';
+        return '';
+    }
+
+    // ===== 状态 =====
+    var formId = @formId;
+    var schemaText0 = @Html.Raw(schemaJson); // 服务端注入的初始 schema（JSON 字符串）
+    var fields = [];
+    var activeIndex = -1;
+    var previewAccess = 'editable';
+    var drag = null, dropIndex = -1;
+    var busy = false;
+
+    try { fields = (JSON.parse(schemaText0 || '{"fields":[]}').fields) || []; } catch (e) { fields = []; }
+    // 规范化旧结构：无 type 按 text，无 options 补空数组（与前端 normalizeField 一致）
+    fields.forEach(function (f) {
+        if (!TYPE_LABELS[f.type]) f.type = 'text';
+        if (!f.options) f.options = [];
+        f.default = (f.default === undefined) ? null : f.default;
+    });
+
+    var $ = function (sel) { return document.querySelector(sel); };
+    var canvas = $('#canvas'), props = $('#props'), msgEl = $('#msg');
+
+    function say(text, ok) { msgEl.textContent = text || ''; msgEl.className = 'msg' + (ok ? ' ok' : ''); }
+
+    // ===== schema 序列化（与 Vue 版 schemaText 一致：只写有意义的键） =====
+    function schemaText() {
+        var list = fields.filter(function (f) { return String(f.key || '').trim(); }).map(function (f) {
+            var item = { key: f.key.trim(), label: (f.label || f.key).trim(), type: f.type };
+            if (f.required) item.required = true;
+            if (f.search) item.search = true;
+            if (String(f.placeholder || '').trim()) item.placeholder = f.placeholder.trim();
+            if (String(f.hint || '').trim()) item.hint = f.hint.trim();
+            if ((f.type === 'text' || f.type === 'textarea') && (f.maxLength || 0) > 0) item.maxLength = f.maxLength;
+            if (f.type === 'number' || f.type === 'amount') {
+                if (f.min != null) item.min = f.min;
+                if (f.max != null) item.max = f.max;
+            }
+            if ((f.type === 'select' || f.type === 'multiSelect') && f.options.length) {
+                item.options = f.options.filter(function (o) { return String(o.value || '').trim(); }).map(function (o) { return { label: (o.label || o.value).trim(), value: o.value.trim() }; });
+            }
+            if (supportsDefault(f.type) && f.default !== null && f.default !== '' && f.default !== undefined) item.default = f.default;
+            return item;
+        });
+        return JSON.stringify({ fields: list });
+    }
+
+    // ===== 画布渲染 =====
+    function renderCanvas() {
+        canvas.innerHTML = '';
+        if (!fields.length) {
+            var p = document.createElement('p');
+            p.className = 'empty';
+            p.textContent = '把左侧字段类型拖进来开始设计。';
+            canvas.appendChild(p);
+        }
+        fields.forEach(function (f, i) { canvas.appendChild(cardEl(f, i)); });
+        $('#schema-json').textContent = fields.length ? JSON.stringify(JSON.parse(schemaText()), null, 2) : '';
+        renderProps(); renderPreview();
+    }
+    function cardEl(f, i) {
+        var card = document.createElement('div');
+        card.className = 'canvas-card' + (i === activeIndex ? ' active' : '') + (fieldError(f) ? ' error' : '');
+        card.draggable = true;
+        card.dataset.index = i;
+        var err = fieldError(f);
+        card.innerHTML =
+            '<div class="field-line"><span class="grip">⋮⋮</span>' +
+            '<span class="field-label"></span>' +
+            (f.required ? '<span class="tag req">必填</span>' : '') +
+            (f.search ? '<span class="tag srch">可检索</span>' : '') +
+            '<span class="field-type"></span></div>' +
+            '<div class="field-key"></div>' +
+            '<div class="field-ops"><button type="button" class="text-btn" data-act="copy">复制</button>' +
+            '<button type="button" class="text-btn danger" data-act="del">移除</button></div>';
+        card.querySelector('.field-label').textContent = f.label || f.key || '未命名字段';
+        card.querySelector('.field-type').textContent = TYPE_LABELS[f.type] || f.type;
+        card.querySelector('.field-key').textContent = err ? err : f.key;
+        card.addEventListener('click', function () { activeIndex = i; renderCanvas(); });
+        card.querySelector('[data-act=copy]').addEventListener('click', function (e) { e.stopPropagation(); duplicate(i); });
+        card.querySelector('[data-act=del]').addEventListener('click', function (e) { e.stopPropagation(); removeField(i); });
+        card.addEventListener('dragstart', function (e) { drag = { kind: 'move', index: i }; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', 'move:' + i); });
+        card.addEventListener('dragend', onDragEnd);
+        return card;
+    }
+    function duplicate(i) {
+        var src = fields[i], suffix = 2, key = src.key + suffix;
+        var used = new Set(fields.map(function (f) { return f.key; }));
+        while (used.has(key)) key = src.key + (++suffix);
+        var copy = JSON.parse(JSON.stringify(src));
+        copy.key = key; copy.label = src.label + ' 副本';
+        fields.splice(i + 1, 0, copy);
+        activeIndex = i + 1; renderCanvas();
+    }
+    function removeField(i) {
+        fields.splice(i, 1);
+        if (activeIndex >= fields.length) activeIndex = fields.length - 1;
+        renderCanvas();
+    }
+
+    // ===== 拖拽（原生 HTML5 DnD，与 Vue 版语义一致） =====
+    document.querySelectorAll('.palette-item').forEach(function (el) {
+        el.addEventListener('dragstart', function (e) {
+            drag = { kind: 'new', type: el.dataset.type };
+            e.dataTransfer.effectAllowed = 'copy';
+            e.dataTransfer.setData('text/plain', 'new:' + el.dataset.type);
+        });
+        el.addEventListener('dragend', onDragEnd);
+    });
+    canvas.addEventListener('dragover', function (e) {
+        if (!drag) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = drag.kind === 'new' ? 'copy' : 'move';
+        var cards = Array.prototype.slice.call(canvas.querySelectorAll('.canvas-card'));
+        var index = cards.length;
+        for (var i = 0; i < cards.length; i++) {
+            var rect = cards[i].getBoundingClientRect();
+            if (e.clientY < rect.top + rect.height / 2) { index = i; break; }
+        }
+        // move 时落点等于自身位置视为原地
+        if (drag.kind === 'move' && (index === drag.index || index === drag.index + 1)) { setDrop(-1); return; }
+        setDrop(index);
+    });
+    canvas.addEventListener('dragleave', function () { setDrop(-1); });
+    canvas.addEventListener('drop', function (e) {
+        if (!drag) return;
+        e.preventDefault();
+        var kind = drag.kind, type = drag.type, src = drag.index;
+        var target = dropIndex >= 0 ? dropIndex : fields.length;
+        onDragEnd();
+        if (kind === 'new') { addField(type, target); return; }
+        if (src == null || target === src || target === src + 1) return;
+        var item = fields.splice(src, 1)[0];
+        fields.splice(target > src ? target - 1 : target, 0, item);
+        activeIndex = target > src ? target - 1 : target;
+        renderCanvas();
+    });
+    function setDrop(index) {
+        dropIndex = index;
+        var cards = canvas.querySelectorAll('.canvas-card');
+        for (var i = 0; i < cards.length; i++) {
+            cards[i].classList.toggle('drag-before', index === i);
+            cards[i].classList.toggle('drag-after', index === i + 1);
+        }
+    }
+    function onDragEnd() { drag = null; setDrop(-1); }
+    function addField(type, index) {
+        var used = new Set(fields.map(function (f) { return f.key; }));
+        var n = fields.length + 1, key = 'field' + n;
+        while (used.has(key)) key = 'field' + (++n);
+        var f = { key: key, label: '新字段', type: type, required: false, search: false, placeholder: '', hint: '', maxLength: 0, min: null, max: null, options: [], default: null };
+        if (index == null || index < 0 || index > fields.length) { fields.push(f); activeIndex = fields.length - 1; }
+        else { fields.splice(index, 0, f); activeIndex = index; }
+        renderCanvas();
+    }
+
+    // ===== 属性面板 =====
+    function renderProps() {
+        if (activeIndex < 0 || !fields[activeIndex]) {
+            props.innerHTML = '<div class="panel-head"><span class="panel-title">属性</span></div><p class="empty">在画布选择字段后编辑属性。</p>';
+            return;
+        }
+        var f = fields[activeIndex];
+        var h = ['<div class="panel-head"><span class="panel-title">属性</span></div>'];
+        h.push('<label>字段键</label><input type="text" data-p="key" value="' + esc(f.key) + '" placeholder="如 days">');
+        h.push('<label>显示名</label><input type="text" data-p="label" value="' + esc(f.label) + '" placeholder="如 请假天数">');
+        h.push('<label>类型</label><select data-p="type">' + Object.keys(TYPE_LABELS).map(function (t) { return '<option value="' + t + '"' + (t === f.type ? ' selected' : '') + '>' + TYPE_LABELS[t] + '</option>'; }).join('') + '</select>');
+        h.push('<div class="switch-line"><input type="checkbox" data-p="required"' + (f.required ? ' checked' : '') + '><span>必填（只读或隐藏不拦提交）</span></div>');
+        h.push('<div class="switch-line"><input type="checkbox" data-p="search"' + (f.search ? ' checked' : '') + '><span>可检索（发布后写入字段值索引）</span></div>');
+        if (['switch', 'user', 'department'].indexOf(f.type) < 0) h.push('<label>占位提示</label><input type="text" data-p="placeholder" value="' + esc(f.placeholder || '') + '">');
+        h.push('<label>字段说明</label><input type="text" data-p="hint" value="' + esc(f.hint || '') + '" placeholder="显示在控件下方的浅色说明">');
+        if (f.type === 'text' || f.type === 'textarea') h.push('<label>最大长度</label><input type="number" data-p="maxLength" min="0" max="2000" value="' + (f.maxLength || 0) + '" placeholder="0 表示不限">');
+        if (f.type === 'number' || f.type === 'amount') {
+            h.push('<label>最小值</label><input type="number" data-p="min" value="' + (f.min == null ? '' : f.min) + '" placeholder="不限">');
+            h.push('<label>最大值</label><input type="number" data-p="max" value="' + (f.max == null ? '' : f.max) + '" placeholder="不限">');
+        }
+        if (f.type === 'select' || f.type === 'multiSelect') {
+            h.push('<label>选项</label><div id="options">');
+            (f.options || []).forEach(function (o, i) {
+                h.push('<div class="option-line"><input type="text" data-oi="' + i + '" data-ok="label" value="' + esc(o.label) + '" placeholder="显示名"><input type="text" data-oi="' + i + '" data-ok="value" value="' + esc(o.value) + '" placeholder="提交值"><button type="button" class="text-btn danger" data-orm="' + i + '">移除</button></div>');
+            });
+            h.push('</div><button type="button" class="btn" id="add-option" style="margin-top:4px">添加选项</button>');
+        }
+        // 默认值：user/department/multiSelect 不支持
+        if (supportsDefault(f.type)) {
+            h.push('<label>默认值</label>');
+            if (f.type === 'switch') h.push('<div class="switch-line"><input type="checkbox" data-p="default"' + (f.default === true ? ' checked' : '') + '><span>默认开启</span></div>');
+            else if (f.type === 'number' || f.type === 'amount') h.push('<input type="number" data-p="default" value="' + (f.default == null ? '' : f.default) + '" placeholder="留空表示无默认值">');
+            else if (f.type === 'date') h.push('<input type="date" data-p="default" value="' + esc(String(f.default || '')) + '">');
+            else if (f.type === 'select') h.push('<select data-p="default"><option value="">无默认值</option>' + (f.options || []).map(function (o) { return '<option value="' + esc(o.value) + '"' + (o.value === f.default ? ' selected' : '') + '>' + esc(o.label || o.value) + '</option>'; }).join('') + '</select>');
+            else h.push('<input type="text" data-p="default" value="' + esc(String(f.default == null ? '' : f.default)) + '" placeholder="留空表示无默认值">');
+        }
+        var err = fieldError(f);
+        if (err) h.push('<p class="error-line">' + esc(err) + '</p>');
+        props.innerHTML = h.join('');
+
+        // 绑定：文本类直接写回；类型切换时保持数据形状
+        props.querySelectorAll('[data-p]').forEach(function (input) {
+            var key = input.dataset.p;
+            var ev = (input.type === 'checkbox' || input.tagName === 'SELECT') ? 'change' : 'input';
+            input.addEventListener(ev, function () {
+                if (key === 'type') { f.type = input.value; if (!f.options) f.options = []; if (f.default !== null && !supportsDefault(f.type)) f.default = null; renderCanvas(); return; }
+                if (input.type === 'checkbox') { f[key] = input.checked; }
+                else if (input.type === 'number') { f[key] = input.value === '' ? null : Number(input.value); }
+                else { f[key] = input.value; }
+                if (key === 'key' || key === 'required' || key === 'search') { activeIndex = fields.indexOf(f); renderCanvas(); return; }
+                // 键名/标签变化要同步画布；其余仅轻量刷新预览与 JSON
+                refreshLight(f);
+            });
+        });
+        props.querySelectorAll('[data-oi]').forEach(function (input) {
+            input.addEventListener('input', function () { f.options[+input.dataset.oi][input.dataset.ok] = input.value; refreshLight(f); });
+        });
+        props.querySelectorAll('[data-orm]').forEach(function (btn) {
+            btn.addEventListener('click', function () { f.options.splice(+btn.dataset.orm, 1); renderCanvas(); });
+        });
+        var addOpt = props.querySelector('#add-option');
+        if (addOpt) addOpt.addEventListener('click', function () {
+            f.options.push({ label: '选项' + (f.options.length + 1), value: 'opt' + (f.options.length + 1) });
+            renderCanvas();
+        });
+    }
+    function refreshLight(f) {
+        $('#schema-json').textContent = JSON.stringify(JSON.parse(schemaText()), null, 2);
+        renderPreview();
+        var err = fieldError(f);
+        var card = canvas.querySelector('.canvas-card[data-index="' + activeIndex + '"]');
+        if (card) {
+            card.classList.toggle('error', !!err);
+            var k = card.querySelector('.field-key');
+            if (k) k.textContent = err || f.key;
+            var lbl = card.querySelector('.field-label');
+            if (lbl) lbl.textContent = f.label || f.key || '未命名字段';
+        }
+    }
+    function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+
+    // ===== 预览（PC 横向 label / H5 纵向手机壳，随属性即时刷新） =====
+    function renderPreview() {
+        if (previewAccess === 'hidden') { $('#preview-pc').innerHTML = '<p class="empty">字段全部隐藏。</p>'; $('#phone-body').innerHTML = '<p class="empty">字段全部隐藏。</p>'; return; }
+        var pc = [], h5 = [];
+        fields.forEach(function (f) {
+            var val = previewValue(f);
+            pc.push('<div class="pv-row"><div class="pv-label">' + esc(f.label || f.key) + (f.required ? ' <span class="tag req">必填</span>' : '') + '</div><div><div class="pv-ctrl">' + esc(val) + '</div>' + (f.hint ? '<div class="pv-hint">' + esc(f.hint) + '</div>' : '') + '</div></div>');
+            h5.push('<div class="m-item"><div class="m-label">' + esc(f.label || f.key) + (f.required ? ' <span class="tag req">必填</span>' : '') + '</div><div class="m-ctrl">' + esc(val) + '</div>' + (f.hint ? '<div class="m-hint">' + esc(f.hint) + '</div>' : '') + '</div>');
+        });
+        $('#preview-pc').innerHTML = pc.join('') || '<p class="empty">还没有字段。</p>';
+        $('#phone-body').innerHTML = h5.join('') || '<p class="empty">还没有字段。</p>';
+    }
+    function previewValue(f) {
+        if (previewAccess === 'readonly') {
+            var v = f.default;
+            if (f.type === 'switch') return v === true ? '是' : '否';
+            if (f.type === 'select') { var o = (f.options || []).find(function (x) { return x.value === v; }); return o ? (o.label || o.value) : '—'; }
+            if (v == null || v === '') return '—';
+            return String(v);
+        }
+        var ph = f.placeholder ? f.placeholder : TYPE_LABELS[f.type];
+        var extra = { select: '（选项：' + (f.options || []).map(function (o) { return o.label || o.value; }).join(' / ') + '）', multiSelect: '（可多选）', date: '📅', user: '👤 选择用户', department: '🏢 选择部门', switch: f.default === true ? '开' : '关' };
+        return ph + (extra[f.type] ? ' ' + extra[f.type] : '');
+    }
+
+    // ===== Tab 与视图切换 =====
+    document.querySelectorAll('.tab').forEach(function (t) {
+        t.addEventListener('click', function () {
+            document.querySelectorAll('.tab').forEach(function (x) { x.classList.remove('active'); });
+            t.classList.add('active');
+            var pages = { design: canvas, pc: $('#preview-pc'), h5: $('#preview-h5') };
+            Object.keys(pages).forEach(function (k) { pages[k].style.display = k === t.dataset.tab ? '' : 'none'; });
+            if (t.dataset.tab === 'design') { renderCanvas(); return; }
+            ensurePreviewHead();
+            renderPreview();
+        });
+    });
+    function ensurePreviewHead() {
+        if ($('#preview-pc').parentNode.querySelector('.preview-head')) return;
+        var head = document.createElement('div');
+        head.className = 'preview-head';
+        head.innerHTML = '<div class="seg"><button data-a="editable" class="active">可编辑</button><button data-a="readonly">只读</button><button data-a="hidden">隐藏</button></div><span class="tip-line">预览随属性面板变化即时刷新</span>';
+        $('#preview-pc').parentNode.insertBefore(head, $('#preview-pc'));
+        head.querySelectorAll('button').forEach(function (b) {
+            b.addEventListener('click', function () {
+                head.querySelectorAll('button').forEach(function (x) { x.classList.remove('active'); });
+                b.classList.add('active');
+                previewAccess = b.dataset.a;
+                renderPreview();
+            });
+        });
+    }
+
+    // ===== 保存 / 发布（走 WebApi 包 JSON 接口，权限位沿用 16/32） =====
+    function post(action, body) {
+        return fetch('/api/ApprovalAdmin/FormDefinition/' + action, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify(body)
+        }).then(function (r) { return r.json(); });
+    }
+    function guard() {
+        var err = firstError();
+        if (err) { say(err); return true; }
+        return false;
+    }
+    $('#btn-save').addEventListener('click', function () {
+        if (guard() || busy) return;
+        busy = true; say('');
+        post('SaveDesign', { id: formId, content: schemaText() })
+            .then(function (body) { if (body.code !== 0) throw new Error(body.message || '保存失败'); say('草稿已保存', true); })
+            .catch(function (e) { say(e.message || '保存失败'); })
+            .finally(function () { busy = false; });
+    });
+    $('#btn-publish').addEventListener('click', function () {
+        if (guard() || busy) return;
+        if (!confirm('发布后当前草稿将升级为不可变版本，继续？')) return;
+        busy = true; say('');
+        post('SaveDesign', { id: formId, content: schemaText() })
+            .then(function (body) { if (body.code !== 0) throw new Error(body.message || '保存失败'); return post('Publish', { id: formId }); })
+            .then(function (body) { if (body.code !== 0) throw new Error(body.message || '发布失败'); say('已发布', true); })
+            .catch(function (e) { say(e.message || '发布失败'); })
+            .finally(function () { busy = false; });
+    });
+
+    renderCanvas();
+})();
+</script>
+</body>
+</html>

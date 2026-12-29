@@ -12,19 +12,48 @@
       <div class="designer">
         <div class="panel">
           <div class="panel-head">
-            <span class="panel-title">字段（{{ fields.length }}）</span>
-            <t-button size="small" theme="primary" variant="outline" @click="addField">添加字段</t-button>
+            <span class="panel-title">字段类型</span>
           </div>
-          <ul class="field-list" data-field-list>
+          <p class="tip-line">拖拽到画布添加，画布内可拖动排序。</p>
+          <ul class="palette">
             <li
+              v-for="item in typeOptions"
+              :key="item.value"
+              class="palette-item"
+              :draggable="true"
+              :data-drag-kind="'new'"
+              :data-drag-type="item.value"
+              @dragstart="onPaletteDragStart($event, item.value)"
+              @dragend="onDragEnd"
+            >
+              <span class="palette-label">{{ item.label }}</span>
+            </li>
+          </ul>
+        </div>
+
+        <div class="panel canvas-panel">
+          <div class="panel-head">
+            <t-tabs v-model="canvasTab" class="canvas-tabs">
+              <t-tab-panel value="design" label="设计" />
+              <t-tab-panel value="previewPc" label="PC 预览" />
+              <t-tab-panel value="previewH5" label="H5 预览" />
+            </t-tabs>
+          </div>
+
+          <div v-if="canvasTab === 'design'" class="canvas" :data-canvas="true" @dragover="onCanvasDragOver" @drop="onCanvasDrop" @dragleave="onCanvasDragLeave">
+            <div
               v-for="(field, index) in fields"
               :key="field.key + '-' + index"
-              class="field-item"
-              :class="{ active: index === activeIndex, error: !!fieldError(field) }"
+              class="canvas-card"
+              :class="{ active: index === activeIndex, error: !!fieldError(field), 'drag-over-before': dropIndex === index, 'drag-over-after': dropIndex === index + 1 }"
+              :draggable="true"
               :data-field-key="field.key"
               @click="activeIndex = index"
+              @dragstart="onCardDragStart($event, index)"
+              @dragend="onDragEnd"
             >
               <div class="field-line">
+                <span class="drag-grip" aria-hidden="true">⋮⋮</span>
                 <span class="field-label">{{ field.label || field.key || '未命名字段' }}</span>
                 <t-tag v-if="field.required" theme="danger" variant="light" size="small">必填</t-tag>
                 <t-tag v-if="field.search" theme="warning" variant="light" size="small">可检索</t-tag>
@@ -32,14 +61,66 @@
               </div>
               <div class="field-key">{{ field.key }}</div>
               <div class="field-ops" @click.stop>
-                <button type="button" class="text-btn" :disabled="index === 0" @click="move(index, -1)">上移</button>
-                <button type="button" class="text-btn" :disabled="index === fields.length - 1" @click="move(index, 1)">下移</button>
                 <button type="button" class="text-btn" @click="duplicate(index)">复制</button>
                 <button type="button" class="text-btn danger" @click="removeField(index)">移除</button>
               </div>
-            </li>
-          </ul>
-          <p v-if="!fields.length" class="empty">还没有字段。点「添加字段」开始。</p>
+            </div>
+            <p v-if="!fields.length" class="empty">把左侧字段类型拖进来，或点下方按钮添加。</p>
+            <div v-if="!fields.length" class="canvas-empty-ops">
+              <t-button size="small" theme="primary" variant="outline" @click="addField('text')">添加单行文本</t-button>
+            </div>
+          </div>
+
+          <template v-else>
+            <div class="preview-head">
+              <t-radio-group v-model="previewAccess" variant="default-filled" size="small">
+                <t-radio-button value="editable">可编辑</t-radio-button>
+                <t-radio-button value="readonly">只读</t-radio-button>
+                <t-radio-button value="hidden">隐藏</t-radio-button>
+              </t-radio-group>
+              <span class="tip">预览随属性面板变化即时刷新</span>
+            </div>
+
+            <div v-if="canvasTab === 'previewPc'" class="preview-pc">
+              <t-form label-width="104px" label-align="right" class="preview">
+                <t-form-item v-for="field in previewFields" :key="field.key" :label="field.label">
+                  <span v-if="previewAccess === 'readonly'" class="preview-text">{{ previewText(field) }}</span>
+                  <form-field-input v-else :field="field" :model-value="previewValues[field.key]" disabled @update:model-value="() => {}" />
+                  <div v-if="field.hint" class="tip">{{ field.hint }}</div>
+                </t-form-item>
+              </t-form>
+              <p v-if="!previewFields.length" class="empty">字段全部隐藏或还没有字段。</p>
+            </div>
+
+            <div v-else class="preview-h5">
+              <div class="phone-shell">
+                <div class="phone-bar">
+                  <span class="phone-title">{{ current?.name || '表单' }}</span>
+                </div>
+                <div class="phone-body">
+                  <t-form label-width="0" label-align="top" class="preview preview-mobile">
+                    <div v-for="field in previewFields" :key="field.key" class="mobile-item">
+                      <div class="mobile-label">
+                        {{ field.label }}<t-tag v-if="field.required" theme="danger" variant="light" size="small">必填</t-tag>
+                      </div>
+                      <div class="mobile-control">
+                        <span v-if="previewAccess === 'readonly'" class="preview-text">{{ previewText(field) }}</span>
+                        <form-field-input v-else :field="field" :model-value="previewValues[field.key]" disabled @update:model-value="() => {}" />
+                      </div>
+                      <div v-if="field.hint" class="tip mobile-hint">{{ field.hint }}</div>
+                    </div>
+                  </t-form>
+                  <p v-if="!previewFields.length" class="empty">字段全部隐藏或还没有字段。</p>
+                </div>
+              </div>
+            </div>
+          </template>
+
+          <t-collapse v-if="schemaJson" class="json-box" :default-expanded="[]">
+            <t-collapse-panel header="生成的表单结构" value="json">
+              <pre class="json">{{ schemaJson }}</pre>
+            </t-collapse-panel>
+          </t-collapse>
         </div>
 
         <div class="panel">
@@ -101,31 +182,7 @@
             </t-form>
             <p v-if="fieldError(currentField)" class="field-error">{{ fieldError(currentField) }}</p>
           </template>
-          <p v-else class="empty">在左侧选择字段后编辑属性。</p>
-        </div>
-
-        <div class="panel">
-          <div class="panel-head">
-            <span class="panel-title">预览</span>
-            <t-radio-group v-model="previewAccess" variant="default-filled" size="small">
-              <t-radio-button value="editable">可编辑</t-radio-button>
-              <t-radio-button value="readonly">只读</t-radio-button>
-              <t-radio-button value="hidden">隐藏</t-radio-button>
-            </t-radio-group>
-          </div>
-          <t-form label-width="104px" label-align="right" class="preview">
-            <t-form-item v-for="field in previewFields" :key="field.key" :label="field.label">
-              <span v-if="previewAccess === 'readonly'" class="preview-text">{{ previewText(field) }}</span>
-              <form-field-input v-else :field="field" :model-value="previewValues[field.key]" disabled @update:model-value="() => {}" />
-              <div v-if="field.hint" class="tip">{{ field.hint }}</div>
-            </t-form-item>
-          </t-form>
-          <p v-if="!previewFields.length" class="empty">字段全部隐藏或还没有字段。</p>
-          <t-collapse v-if="schemaJson" class="json-box" :default-expanded="[]">
-            <t-collapse-panel header="生成的表单结构" value="json">
-              <pre class="json">{{ schemaJson }}</pre>
-            </t-collapse-panel>
-          </t-collapse>
+          <p v-else class="empty">在画布选择字段后编辑属性。</p>
         </div>
       </div>
       <template #footer>
@@ -140,7 +197,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { MessagePlugin } from 'tdesign-vue-next';
 import { getApi, postApi, type ApiEnvelope } from '@/api/http';
 import FormFieldInput from './FormFieldInput.vue';
@@ -187,6 +244,9 @@ interface DraftField extends DesignField {
   boolDefault: boolean;
 }
 
+/** 画布 Tab：设计 / PC 预览 / H5 预览。 */
+type CanvasTab = 'design' | 'previewPc' | 'previewH5';
+
 const forms = ref<FormRow[]>([]);
 const fields = ref<DraftField[]>([]);
 const current = ref<DesignBody | null>(null);
@@ -195,7 +255,13 @@ const saving = ref(false);
 const openEditor = ref(false);
 const errorText = ref('');
 const activeIndex = ref(0);
+const canvasTab = ref<CanvasTab>('design');
 const previewAccess = ref<'editable' | 'readonly' | 'hidden'>('editable');
+
+/** 拖拽状态。kind=new 表示从左侧磁贴拖入新字段；kind=move 表示画布内卡片换位。 */
+const drag = ref<{ kind: 'new' | 'move'; type?: FieldType; index?: number } | null>(null);
+/** 插入指示线的落点：插入到该下标之前。 */
+const dropIndex = ref(-1);
 
 const columns = [
   { colKey: 'categoryName', title: '分类' },
@@ -360,17 +426,29 @@ async function open(row: FormRow) {
     current.value = await unwrap(getApi<DesignBody>('/ApprovalAdmin/FormDefinition/Design', { id: row.id }));
     fields.value = readFields(current.value.schema || '{"fields":[]}');
     activeIndex.value = 0;
+    canvasTab.value = 'design';
     openEditor.value = true;
   } catch (error) {
     tell(error);
   }
 }
 
-function addField() {
-  fields.value.push({
-    key: 'field' + (fields.value.length + 1),
+/** 生成不重复的字段键：以现有键集合为界递增后缀。 */
+function nextKey(type: FieldType) {
+  const used = new Set(fields.value.map((field) => field.key));
+  const prefix = 'field';
+  let index = fields.value.length + 1;
+  let key = `${prefix}${index}`;
+  while (used.has(key)) key = `${prefix}${++index}`;
+  void type;
+  return key;
+}
+
+function newField(type: FieldType): DraftField {
+  return {
+    key: nextKey(type),
     label: '新字段',
-    type: 'text',
+    type,
     required: false,
     search: false,
     placeholder: '',
@@ -380,8 +458,18 @@ function addField() {
     textDefault: '',
     numberDefault: undefined,
     boolDefault: false,
-  });
-  activeIndex.value = fields.value.length - 1;
+  };
+}
+
+function addField(type: FieldType = 'text', index?: number) {
+  const field = newField(type);
+  if (index == null || index < 0 || index > fields.value.length) {
+    fields.value.push(field);
+    activeIndex.value = fields.value.length - 1;
+  } else {
+    fields.value.splice(index, 0, field);
+    activeIndex.value = index;
+  }
 }
 function removeField(index: number) {
   fields.value.splice(index, 1);
@@ -396,18 +484,82 @@ function duplicate(index: number) {
   fields.value.splice(index + 1, 0, { ...source, key, label: source.label + ' 副本', options: source.options.map((option) => ({ ...option })) });
   activeIndex.value = index + 1;
 }
-function move(index: number, step: number) {
-  const next = index + step;
-  if (next < 0 || next >= fields.value.length) return;
-  const copy = fields.value.slice();
-  const [item] = copy.splice(index, 1);
-  copy.splice(next, 0, item);
-  fields.value = copy;
-  activeIndex.value = next;
-}
 function addOption() {
   if (!currentField.value) return;
   currentField.value.options.push({ label: '选项' + (currentField.value.options.length + 1), value: 'opt' + (currentField.value.options.length + 1) });
+}
+
+// ---------- 拖拽（原生 HTML5 DnD，仅设计画布使用） ----------
+
+function onPaletteDragStart(event: DragEvent, type: FieldType) {
+  drag.value = { kind: 'new', type };
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'copy';
+    event.dataTransfer.setData('text/plain', `new:${type}`);
+  }
+}
+
+function onCardDragStart(event: DragEvent, index: number) {
+  drag.value = { kind: 'move', index };
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', `move:${index}`);
+  }
+}
+
+function onDragEnd() {
+  drag.value = null;
+  dropIndex.value = -1;
+}
+
+function onCanvasDragLeave() {
+  dropIndex.value = -1;
+}
+
+/** 根据鼠标相对各卡片中线的位置计算插入下标。 */
+function onCanvasDragOver(event: DragEvent) {
+  if (!drag.value) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = drag.value.kind === 'new' ? 'copy' : 'move';
+  const cards = Array.from((event.currentTarget as HTMLElement).querySelectorAll<HTMLElement>('.canvas-card'));
+  let index = cards.length;
+  for (let i = 0; i < cards.length; i++) {
+    const rect = cards[i].getBoundingClientRect();
+    if (event.clientY < rect.top + rect.height / 2) {
+      index = i;
+      break;
+    }
+  }
+  // move 时落点等于自身或自身+1 视为原地，不显示指示线
+  if (drag.value.kind === 'move' && (index === drag.value.index || index === (drag.value.index ?? -1) + 1)) {
+    dropIndex.value = -1;
+    return;
+  }
+  dropIndex.value = index;
+}
+
+function onCanvasDrop(event: DragEvent) {
+  if (!drag.value) return;
+  event.preventDefault();
+  const kind = drag.value.kind;
+  const targetIndex = dropIndex.value >= 0 ? dropIndex.value : fields.value.length;
+  onDragEnd();
+  if (kind === 'new') {
+    const type = (drag.value as { kind: 'new'; type?: FieldType }).type;
+    if (!type) return;
+    addField(type, targetIndex);
+    MessagePlugin.success({ content: '已添加字段', duration: 1200 });
+    return;
+  }
+  const sourceIndex = (drag.value as { kind: 'move'; index?: number }).index;
+  if (sourceIndex == null || sourceIndex < 0 || sourceIndex >= fields.value.length) return;
+  // drop 前指示线已在 dragover 中排除了原地重排，这里再做一次防御
+  if (targetIndex === sourceIndex || targetIndex === sourceIndex + 1) return;
+  const copy = fields.value.slice();
+  const [item] = copy.splice(sourceIndex, 1);
+  copy.splice(targetIndex > sourceIndex ? targetIndex - 1 : targetIndex, 0, item);
+  fields.value = copy;
+  activeIndex.value = targetIndex > sourceIndex ? targetIndex - 1 : targetIndex;
 }
 
 async function save() {
@@ -457,20 +609,54 @@ onMounted(load);
 
 <style scoped>
 .hint { margin: 0 0 12px; color: var(--td-text-color-secondary); }
-.designer { display: grid; grid-template-columns: 300px minmax(0, 1fr) 300px; gap: 16px; align-items: start; }
+.designer { display: grid; grid-template-columns: 180px minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
 .panel { border: 1px solid var(--td-component-border); border-radius: 6px; padding: 12px; min-width: 0; }
 .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
 .panel-title { font-weight: 600; }
-.field-list { list-style: none; margin: 0; padding: 0; max-height: 460px; overflow: auto; }
-.field-item { padding: 8px; border: 1px solid transparent; border-radius: 4px; cursor: pointer; }
-.field-item:hover { background: var(--td-bg-color-container-hover); }
-.field-item.active { border-color: var(--td-brand-color); background: var(--td-brand-color-light); }
-.field-item.error .field-key { color: var(--td-error-color); }
+.tip-line { margin: 0 0 8px; color: var(--td-text-color-placeholder); font-size: 12px; }
+
+.palette { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.palette-item {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px dashed var(--td-component-border);
+  border-radius: 4px;
+  cursor: grab;
+  user-select: none;
+  font-size: 13px;
+  text-align: center;
+  transition: border-color 0.15s, background 0.15s;
+}
+.palette-item:hover { border-color: var(--td-brand-color); background: var(--td-brand-color-light); }
+.palette-item:active { cursor: grabbing; }
+.palette-label { color: var(--td-text-color-primary); }
+
+.canvas-tabs { flex: 1; }
+.canvas { position: relative; min-height: 320px; padding: 4px; }
+.canvas-card {
+  position: relative;
+  padding: 8px;
+  border: 1px solid var(--td-component-border);
+  border-radius: 4px;
+  cursor: grab;
+  margin: 4px 0;
+  background: var(--td-bg-color-container);
+  transition: border-color 0.1s;
+}
+.canvas-card:hover { border-color: var(--td-brand-color); }
+.canvas-card:active { cursor: grabbing; }
+.canvas-card.active { border-color: var(--td-brand-color); background: var(--td-brand-color-light); }
+.canvas-card.error .field-key { color: var(--td-error-color); }
+.canvas-card.drag-over-before { box-shadow: 0 -2px 0 0 var(--td-brand-color); }
+.canvas-card.drag-over-after { box-shadow: 0 2px 0 0 var(--td-brand-color); }
+.drag-grip { color: var(--td-text-color-placeholder); cursor: grab; letter-spacing: -1px; margin-right: 2px; }
 .field-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .field-label { font-weight: 600; font-size: 13px; }
 .field-type { margin-left: auto; color: var(--td-text-color-secondary); font-size: 12px; }
 .field-key { color: var(--td-text-color-secondary); font-size: 12px; margin-top: 2px; }
 .field-ops { display: flex; gap: 6px; margin-top: 6px; }
+.canvas-empty-ops { margin-top: 8px; }
+
 .options { display: flex; flex-direction: column; gap: 6px; width: 100%; }
 .option-line { display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px; align-items: center; }
 .preview { pointer-events: none; }
@@ -486,6 +672,35 @@ onMounted(load);
 .text-btn.danger { color: var(--td-error-color); }
 .json-box { margin-top: 12px; }
 .json { margin: 0; font-size: 12px; max-height: 240px; overflow: auto; white-space: pre-wrap; word-break: break-all; }
+
+.preview-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.preview-pc { border: 1px dashed var(--td-component-border); border-radius: 6px; padding: 12px; }
+
+.preview-h5 { display: flex; justify-content: center; padding: 8px 0; }
+.phone-shell {
+  width: 390px;
+  max-width: 100%;
+  border: 8px solid var(--td-gray-color-10, #d4d4d4);
+  border-radius: 24px;
+  overflow: hidden;
+  background: var(--td-bg-color-container);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+}
+.phone-bar {
+  padding: 8px 12px;
+  background: var(--td-brand-color-light);
+  border-bottom: 1px solid var(--td-component-border);
+  display: flex;
+  justify-content: center;
+}
+.phone-title { font-weight: 600; font-size: 14px; color: var(--td-text-color-primary); }
+.phone-body { padding: 12px; max-height: 480px; overflow: auto; }
+.preview-mobile { display: block; }
+.mobile-item { margin-bottom: 14px; }
+.mobile-label { font-size: 13px; color: var(--td-text-color-primary); margin-bottom: 4px; display: flex; align-items: center; gap: 4px; }
+.mobile-control { width: 100%; }
+.mobile-hint { margin-left: 0; margin-top: 2px; }
+
 @media (max-width: 1200px) {
   .designer { grid-template-columns: 1fr; }
 }

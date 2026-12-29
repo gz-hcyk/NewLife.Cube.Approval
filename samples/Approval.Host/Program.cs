@@ -1,6 +1,7 @@
 using Approval.Leave;
 using NewLife.Cube;
 using NewLife.Cube.Approval;
+using NewLife.Cube.Approval.Mvc.Areas.ApprovalAdmin;
 using NewLife.Log;
 using ILog = NewLife.Log.ILog;
 
@@ -11,6 +12,10 @@ builder.Services.AddControllers(options =>
 {
     options.SuppressImplicitRequiredAttributeForNonNullableReferenceTypes = true;
 });
+
+// MVC 表单设计页（NewLife.Cube.Approval.Mvc）：AddCube 要求放在 AddControllersWithViews 之后，
+// Razor 视图随包预编译（AddRazorSupportForMvc），/api 路由与常规区域路由并存。
+builder.Services.AddControllersWithViews();
 
 // 请假单在示例程序集里。UseCube 只会为已加载的程序集建表。
 _ = typeof(LeaveRequest).Assembly;
@@ -49,6 +54,12 @@ if (app.Environment.IsProduction())
 // 不要手写 EntityFactory.InitAll / InitConnection，UseCube 已内置预热。
 app.UseCube(app.Environment);
 app.UseApproval();
+// MVC 设计页区域路由：/{area}/{controller}/{action}。UseCube 已注册 /api 前缀路由，两者并存不冲突。
+// 区域注册必须在使用前触发（扫描 Controllers 命名空间挂菜单），ApprovalDesignArea 与 WebApi 包共用 ApprovalAdmin 区域名。
+AreaBase.RegisterArea<ApprovalDesignArea>("ApprovalAdmin");
+app.MapControllerRoute(
+    "ApprovalAreas",
+    "{area:exists}/{controller=FormDesign}/{action=Index}/{id?}");
 LeaveHost.Attach();
 // 演示数据（含 student/counselor 弱口令账号）只在非生产环境播种
 if (!app.Environment.IsProduction()) LeaveSample.Seed();

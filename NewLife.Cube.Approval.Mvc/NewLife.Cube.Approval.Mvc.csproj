@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>NewLife.Cube.Approval.Mvc</RootNamespace>
+    <AssemblyName>NewLife.Cube.Approval.Mvc</AssemblyName>
+    <PackageId>NewLife.Cube.Approval.Mvc</PackageId>
+    <IsPackable>true</IsPackable>
+    <Description>NewLife.Cube 审批扩展 MVC 页面包。提供拖拽式表单设计页（PC/H5 实时预览）与基于 bpmn-js 的流程定义界面（Razor + 内嵌静态资源），与 WebApi 包（NewLife.Cube.Approval.Web）分立，互不引入对方的 SDK。</Description>
+    <PackageTags>NewLife;Cube;MVC;Approval;Razor</PackageTags>
+    <AddRazorSupportForMvc>true</AddRazorSupportForMvc>
+    <GenerateDocumentationFile>True</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="NewLife.Cube" Version="6.16.2026.1030" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\NewLife.Cube.Approval\NewLife.Cube.Approval.csproj">
+      <PrivateAssets>none</PrivateAssets>
+    </ProjectReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- bpmn-js 18.33.1 Modeler 运行文件与设计器脚本：嵌入程序集，由 ProcessDesignController.Asset 输出 -->
+    <EmbeddedResource Include="Assets\bpmn\*" LogicalName="NewLife.Cube.Approval.Mvc.Assets.bpmn.%(Filename)%(Extension)" />
+  </ItemGroup>
+
+</Project>

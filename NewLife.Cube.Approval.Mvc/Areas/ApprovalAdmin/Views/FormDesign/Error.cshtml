@@ -1,0 +1,15 @@
+@{
+    Layout = null;
+    var message = (string)ViewBag.Message ?? "无法打开表单设计页。";
+}
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8" />
+    <title>表单设计 · 出错</title>
+</head>
+<body style="font:14px/1.8 'Segoe UI','Microsoft YaHei',sans-serif;color:#d54941;padding:40px;text-align:center">
+    <p>@message</p>
+    <a href="/ApprovalAdmin/FormDesign/Index" style="color:#0052d9">返回</a>
+</body>
+</html>

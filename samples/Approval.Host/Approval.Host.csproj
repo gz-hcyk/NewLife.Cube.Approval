@@ -14,6 +14,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\NewLife.Cube.Approval.Web\NewLife.Cube.Approval.Web.csproj" />
+    <ProjectReference Include="..\..\NewLife.Cube.Approval.Mvc\NewLife.Cube.Approval.Mvc.csproj" />
     <ProjectReference Include="..\Approval.Leave\Approval.Leave.csproj" />
   </ItemGroup>
 

@@ -1,0 +1,91 @@
+@{
+    Layout = null;
+    var processId = (int)ViewBag.ProcessId;
+    var processName = (string)ViewBag.ProcessName ?? "";
+    var processCode = (string)ViewBag.ProcessCode ?? "";
+    var token = (string)ViewBag.Token ?? "";
+    var version = (string)ViewBag.Version ?? "1";
+}
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>@processName · 流程设计（BPMN）</title>
+    <link rel="stylesheet" href="/ApprovalAdmin/ProcessDesign/Asset?name=diagram-js.css&v=@version" />
+    <link rel="stylesheet" href="/ApprovalAdmin/ProcessDesign/Asset?name=bpmn-js.css&v=@version" />
+    <link rel="stylesheet" href="/ApprovalAdmin/ProcessDesign/Asset?name=bpmn-embedded.css&v=@version" />
+    <link rel="stylesheet" href="/ApprovalAdmin/ProcessDesign/Asset?name=approval-bpmn.css&v=@version" />
+</head>
+<body>
+<div id="approval-bpmn"
+     class="ab-root"
+     data-process-id="@processId"
+     data-process-name="@processName"
+     data-process-code="@processCode"
+     data-token="@token">
+    <header class="ab-header">
+        <div class="ab-title">
+            <a class="ab-back" href="/ApprovalAdmin/ProcessDesign/Index" title="返回流程列表">← 流程列表</a>
+            <strong>@processName</strong>
+            <span class="ab-code">@processCode</span>
+            <span class="ab-dirty" id="ab-dirty" hidden>未保存</span>
+        </div>
+        <div class="ab-actions">
+            <button type="button" class="ab-btn" id="ab-undo" title="撤销 (Ctrl+Z)">撤销</button>
+            <button type="button" class="ab-btn" id="ab-redo" title="重做 (Ctrl+Shift+Z)">重做</button>
+            <button type="button" class="ab-btn" id="ab-fit" title="适应画布">适应</button>
+            <button type="button" class="ab-btn" id="ab-validate">校验</button>
+            <button type="button" class="ab-btn" id="ab-preview">试算办理人</button>
+            <button type="button" class="ab-btn ab-btn-primary" id="ab-save">保存草稿</button>
+            <button type="button" class="ab-btn ab-btn-success" id="ab-publish">发布</button>
+        </div>
+    </header>
+    <div class="ab-body">
+        <div class="ab-canvas-wrap">
+            <div id="ab-canvas" class="ab-canvas"></div>
+            <div id="ab-message" class="ab-message" hidden></div>
+            <ul id="ab-errors" class="ab-errors" hidden></ul>
+        </div>
+        <aside class="ab-panel" id="ab-panel">
+            <div class="ab-panel-empty" id="ab-panel-empty">
+                <p>在左侧画布中选择节点或连线以编辑属性。</p>
+                <ul class="ab-tips">
+                    <li>左侧工具箱拖拽或点击创建：开始、审批、抄送、排他网关、并行网关、结束。</li>
+                    <li>选中节点或网关后拖动锚点连线；删除用选中后按 Delete。</li>
+                    <li>节点名称直接改画布标签或右侧「名称」。</li>
+                    <li>保存草稿与发布走原流程接口，数据结构与 Vue 设计页一致。</li>
+                </ul>
+            </div>
+            <div id="ab-panel-form" hidden></div>
+            <div class="ab-panel-foot">
+                <button type="button" class="ab-btn ab-btn-danger" id="ab-delete" disabled>删除选中元素</button>
+            </div>
+        </aside>
+    </div>
+    <div class="ab-dialog" id="ab-preview-dialog" hidden>
+        <div class="ab-dialog-box">
+            <h3>试算办理人</h3>
+            <p class="ab-hint">选择模拟申请人，调用服务端解析规则，逐节点显示办理人。</p>
+            <label>模拟申请人
+                <select id="ab-preview-user"></select>
+            </label>
+            <label>辅导员编号（counselorUserId，可空）
+                <input type="text" id="ab-preview-counselor" placeholder="用户编号" />
+            </label>
+            <label>联系人编号（formContact 字段值，可空）
+                <input type="text" id="ab-preview-contact" placeholder="用户编号" />
+            </label>
+            <div class="ab-dialog-actions">
+                <button type="button" class="ab-btn ab-btn-primary" id="ab-preview-run">试算</button>
+                <button type="button" class="ab-btn" id="ab-preview-close">关闭</button>
+            </div>
+            <div id="ab-preview-result" class="ab-preview-result"></div>
+        </div>
+    </div>
+</div>
+<script src="/ApprovalAdmin/ProcessDesign/Asset?name=bpmn-modeler.production.min.js&v=@version"></script>
+<script src="/ApprovalAdmin/ProcessDesign/Asset?name=approval-bpmn-core.js&v=@version"></script>
+<script src="/ApprovalAdmin/ProcessDesign/Asset?name=approval-bpmn-ui.js&v=@version"></script>
+</body>
+</html>
