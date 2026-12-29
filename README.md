@@ -12,10 +12,27 @@
 | `NewLife.Cube.Approval.Web` | 1.2.0 | 区域、菜单、办理/设计控制器，以及 `AddApproval` / `UseApproval`。依赖上一行 |
 | `NewLife.Cube.Approval.Mvc` | 1.2.0 | MVC 页面包（Razor）：拖拽式表单设计页与基于 bpmn-js 的流程定义界面，静态资源内嵌，调用 WebApi 包既有设计接口 |
 
-本地打包（两个 nupkg 都要放进源，Web 包会依赖引擎包）：
+本地打包（三个 nupkg 都要放进源；Web/Mvc 包依赖引擎包）：
 
 ```bash
 dotnet pack Approval.sln -c Release -o artifacts
+```
+
+三个包共用 `Directory.Build.props` 的 `Version`，发版时用同名 git 标签（如 `1.2.0`）触发 `.github/workflows/release.yml`，自动打包三个 nupkg 并推 GitHub Packages、创建 Release。
+
+## 下游怎么跟进更新
+
+1. **看变更**：升级前读 [CHANGELOG.md](CHANGELOG.md)，重点看「升级注意」——权限位号、删列、唯一索引这类要人工处理的都在里面。
+2. **拿包**：从 GitHub Packages 引用，或 `dotnet nuget add source https://nuget.pkg.github.com/gz-hcyk/index.json -n approval -u <用户名> -p <PAT>`；本地试装直接 `dotnet nuget add source <artifacts 目录>`。
+3. **改版本**：只改 `<PackageReference>` 的 `Version`，三个包版本一致（统一用同一个版本号）。
+
+```xml
+<PackageReference Include="NewLife.Cube.Approval.Web" Version="1.2.0" />
+```
+
+```xml
+<!-- nuget.config 里登记包源 -->
+<add key="approval" value="https://nuget.pkg.github.com/gz-hcyk/index.json" />
 ```
 
 ## 绿色项目怎么接

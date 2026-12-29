@@ -1,0 +1,68 @@
+# 发版：推送版本标签（如 1.2.0）触发。
+# 校验标签与 Directory.Build.props 的 Version 一致 → 测试 → 打包三个 nupkg →
+# 推 GitHub Packages（nuget.pkg.github.com）→ 建 GitHub Release 并附 nupkg。
+name: Release
+
+on:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: 8.0.x
+
+    - name: Check tag matches Version
+      run: |
+        TAG="${GITHUB_REF_NAME}"
+        VER=$(grep -oPm1 '(?<=<Version>)[^<]+' Directory.Build.props)
+        echo "tag=$TAG props=$VER"
+        if [ "$TAG" != "$VER" ]; then
+          echo "::error::tag $TAG 与 Directory.Build.props 的 Version $VER 不一致，先同步再打标签"
+          exit 1
+        fi
+
+    - name: Restore dependencies
+      run: dotnet restore
+
+    - name: Build
+      run: dotnet build --no-restore -c Release -p:Version=${GITHUB_REF_NAME}
+
+    - name: Test
+      run: dotnet test --no-build -c Release -p:Version=${GITHUB_REF_NAME} --verbosity normal
+
+    - name: Pack
+      run: dotnet pack Approval.sln -c Release --no-build -o artifacts -p:Version=${GITHUB_REF_NAME}
+
+    - name: Upload artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: nupkg
+        path: artifacts/*.nupkg
+
+    - name: Push to GitHub Packages
+      run: |
+        dotnet nuget push "artifacts/*.nupkg" \
+          --source "https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json" \
+          --api-key "${{ secrets.GITHUB_TOKEN }}" \
+          --skip-duplicate
+
+    - name: Create GitHub Release
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        gh release create "${GITHUB_REF_NAME}" artifacts/*.nupkg \
+          --title "${GITHUB_REF_NAME}" \
+          --generate-notes

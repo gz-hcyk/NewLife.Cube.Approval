@@ -1,0 +1,54 @@
+# 更新日志
+
+本文件记录对外可引用的变更。三个可打包包共用一个版本号（`Directory.Build.props` 的 `Version`），发版时在 git tag 上打同名标签（如 `1.2.0`），CI 按标签版本打包。
+
+格式参照 Keep a Changelog。**破坏性**一节列出升级时必须处理的事项。
+
+## 1.2.0（2026-12-29，tag `1.2.0`）
+
+覆盖第 13–21 轮。第 13 轮起核心包依赖 `NewLife.Cube` 6.16.2026.1030。
+
+### 新增
+
+- **委托代理**（第 13 轮）：复用框架 `PrincipalAgent`（Membership 库），范围存 `ApprovalAgentScope`（1=流程 2=分类，无行=全部）；任务归属不变、待办查询时展开，代办只放行同意/驳回/已阅，历史标「（代X办理）」。接口 `/api/Approval/Delegation/{List,Options,Add,Cancel}`；前端委托管理页 `DelegationDesk.vue`。
+- **退回补正与发起人终止**（第 17 轮）：新增 `Return`（实例进 `InstanceStatus.Supplement = 6`，任务 `TaskStatus.Returned = 6`）、`Cancel`（仅发起人）、`Resubmit` 放宽到待补充；发布前宿主校验钩子 `ApprovalProcess.Validating`（返回非空即 4221）。
+- **表单字段类型化**（第 18 轮）：schema 10 类字段（text/textarea/number/amount/date/select/multiSelect/user/department/switch），无 `type` 的旧结构按 text 兼容；排他出线支持 and/or 组合条件。
+- **设计器增强**（第 19–20 轮）：流程设计器即时校验、办理人试算、拖拽布局、撤销重做；`SaveDraft`/`Publish` 写 Cube 内置审计日志（分类「流程设计」）。
+- **发起人办理规则 `initiator`**（第 21 轮）：节点可显式设置「发起人办理」，与 `applicant` 同口径（`inst.UserId`，代发起时为代发人）。
+- **MVC 页面包 `NewLife.Cube.Approval.Mvc`**（第 21 轮）：Razor 包，含拖拽表单设计页与基于 bpmn-js 18.33.1 Modeler 的流程定义界面，静态资源以程序集内嵌输出，不依赖宿主 wwwroot。可选引用，与 WebApi 包分立。
+
+### 变更
+
+- **授权模型三层化**（第 14–15 轮）：办理类端点只校验登录（数据边界仍在实体层，越权 4031）；特权位只剩 **监控 64**、**选人 256**；设计类 16 发布 / 32 保存设计不变。128 留空备用。
+- `RuntimeController.DescribeTask` 与实例 `Describe` 的任务列表带 `agentOf`/`agentOfName`（viewer 感知）；JSON 既有键不变。
+- 第 16 轮全量审计修复：任务 Kind 校验（4091）、实例版本门（4093）、条件取消任务、`choose-` 请求号前缀保留（4001）、办理人须启用（4221）、代办脱敏口径、跨库动作（委托次数扣减、宿主通知）移至事务提交后、表单/流程发布事务化。
+- 示例宿主 `samples/Approval.Host` 增加生产防线：检测演示 JwtSecret 拒绝启动、`CorsOrigins=*` 告警、演示数据只在非生产环境播种。
+- `samples/web` 前端：HTTP 错误统一解析、`randomUUID` 降级、发起对话框不再被 403 连坐。
+
+### 升级注意（破坏性 / 需要人工处理）
+
+1. **权限位号变更**（第 15 轮）：`Role.Permission` 是数据库快照。旧库角色持有的旧位号（监控 16384 / 选人 32768）升级后失效，需把审批菜单权限重授；`GrantAdmin` 对 `admin` 自动兜底，重启宿主后菜单权限串按特性重生。
+2. **委托功能依赖 `NewLife.Cube` ≥ 6.16.2026.1030**（核心包已改 PackageReference，宿主原样还原即可）。`PrincipalAgent` 在 `Membership` 库，与 `Approval` 库不能同事务。
+3. **新增两张表/两个枚举值**：`ApprovalAgentScope`、`ApprovalInstance.Supplement=6`、`ApprovalTask.Returned=6`。XCode 自动建表；宿主若对状态做映射，需处理 6。
+4. **引用 Mvc 包时**：宿主须 `AddControllersWithViews()`（在 `AddCube()` 之前），并在 `UseApproval()` 之后注册区域与 MVC 路由（见 README「MVC 页面」）。不引用则完全无影响。
+5. **驳回仍是终态**：`Reject` 不进入待补充，退不退回由审批人显式调用 `Return`。
+
+## 1.1.0（2026-10-13，tag `1.1.0`）
+
+覆盖第 11–12 轮。
+
+### 新增
+
+- **多租户支持**（第 11 轮）：单库共享 + `TenantId` 列隔离，13 张表实现 `ITenantScope`（第 11 轮为 12 张，第 13 轮加 `ApprovalAgentScope`）；`AddApproval()` 默认 `EnableTenant=true`，传 `AddApproval(enableTenant: false)` 可退回 1.0 行为。菜单 6 处 `Admin | Tenant` 双可见。
+- **实体关联用户一律 `UserId`**（第 12 轮）：新增 `UserDisplay` 按 UserId 现查姓名；Web 层 JSON 键不变（`userName`/`assigneeName` 等仍返回）。
+
+### 升级注意（破坏性）
+
+1. **唯一索引变化**：表单/流程 `Code` 与实例 `No` 从全局唯一改为 `(TenantId, Code/No)` 联合唯一；`UseApproval` 启动时自动清理遗留的 4 个全局唯一索引（失败不阻断，最坏手工 `DROP INDEX`）。
+2. **实例编号语义**：升级后每个租户从 1 独立计数。
+3. **删除 7 个用户姓名快照列**：`ApprovalInstance.UserName/SubjectName/ProxyName`、`ApprovalTask.AssigneeName/ApplicantName`、`ApprovalHistory.OperatorName`、`ApprovalFormVersion/ApprovalProcessVersion.PublishUser`、`ApprovalFormData.UpdateUser`。XCode 迁移只加不删，旧库遗留列无害但不再读写。依赖这些列直查 SQL 的宿主需改为按 UserId 经 `UserDisplay` 查。
+4. **认证层 fail-closed**：Cube 6.16 下已认证普通用户未携带租户标识或非该租户 `TenantUser` 成员时返回 403；系统角色与未开启多租户不受影响。
+
+## 1.0.0（2026-10-10，tag `1.0`）
+
+首个可用版本：表单/流程发布、发起与代发起、或签/会签/依次审批、转办、撤回、重提、排他网关、成对并行、抄送已阅、加签、监控、字段权限、分类、10 类办理人规则中的 9 类（`initiator` 于 1.2.0 加入）、业务宿主事件 `ApprovalHost.InstanceChanged`。引擎拆为 `NewLife.Cube.Approval` 与 `NewLife.Cube.Approval.Web` 两个包。
