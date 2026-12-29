@@ -82,7 +82,7 @@ public sealed class FlowGraph
             if (node.Type is "approve" or "cc")
             {
                 var kind = node.Assignee?.Type?.Trim() ?? "";
-                if (kind is not ("user" or "role" or "deptManager" or "subjectCounselor" or "applicant" or "deptMember" or "starterPick" or "formContact" or "roleDept"))
+                if (kind is not ("user" or "role" or "deptManager" or "subjectCounselor" or "applicant" or "initiator" or "deptMember" or "starterPick" or "formContact" or "roleDept"))
                     Add("node", node.Key, "节点办理人规则不合法：" + kind);
                 if (kind == "user" && (node.Assignee?.UserIds.Count(id => id > 0) ?? 0) == 0)
                     Add("node", node.Key, "指定成员必须选择至少一名用户");
@@ -198,7 +198,7 @@ public sealed class FlowGraph
             if (node.Type is "approve" or "cc")
             {
                 var kind = node.Assignee?.Type?.Trim() ?? "";
-                if (kind is not ("user" or "role" or "deptManager" or "subjectCounselor" or "applicant" or "deptMember" or "starterPick" or "formContact" or "roleDept"))
+                if (kind is not ("user" or "role" or "deptManager" or "subjectCounselor" or "applicant" or "initiator" or "deptMember" or "starterPick" or "formContact" or "roleDept"))
                     throw new ApprovalException(4222, "节点办理人规则不合法：" + node.Key);
                 if (kind == "deptMember" && (node.Assignee?.Departments().Count ?? 0) == 0)
                     throw new ApprovalException(4222, "指定部门成员必须选择部门：" + node.Key);
@@ -582,7 +582,7 @@ public sealed class FlowFieldRule
 /// <summary>办理人规则。</summary>
 public sealed class FlowAssignee
 {
-    /// <summary>user、role、deptManager、subjectCounselor、applicant、deptMember、starterPick、formContact、roleDept。</summary>
+    /// <summary>user、role、deptManager、subjectCounselor、applicant、initiator、deptMember、starterPick、formContact、roleDept。</summary>
     public String Type { get; set; } = "";
 
     /// <summary>指定成员。</summary>

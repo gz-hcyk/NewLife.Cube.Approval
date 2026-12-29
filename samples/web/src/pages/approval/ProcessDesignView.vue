@@ -308,6 +308,7 @@ const assigneeOptions = [
   { label: '指定角色', value: 'role' },
   { label: '部门负责人', value: 'deptManager' },
   { label: '相对申请人', value: 'applicant' },
+  { label: '发起人', value: 'initiator' },
   { label: '指定部门成员', value: 'deptMember' },
   { label: '该生辅导员', value: 'subjectCounselor' },
   { label: '发起人自选', value: 'starterPick' },

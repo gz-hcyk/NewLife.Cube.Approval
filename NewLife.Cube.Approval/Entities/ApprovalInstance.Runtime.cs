@@ -936,7 +936,7 @@ public partial class ApprovalInstance
     }
 
     /// <summary>
-    /// 解析办理人。指定成员、指定角色、部门负责人、相对申请人按发起人；
+    /// 解析办理人。指定成员、指定角色、部门负责人、相对申请人（applicant）与发起人（initiator）都按发起操作人（inst.UserId，代发起时是代发人）；
     /// 指定部门成员取规则里的部门；发起人自选读表单里的 <c>_starterPicks</c>；
     /// 表单内联系人读规则指定的字段；角色与部门取两者交集。
     /// 「该生辅导员」只读业务单上的辅导员用户，不读代发人，也不读表单联系人字段。
@@ -968,6 +968,11 @@ public partial class ApprovalInstance
             case "applicant":
                 var applicant = inst.UserId > 0 ? User.FindByID(inst.UserId) : null;
                 if (applicant != null && applicant.Enable) found.Add(applicant);
+                break;
+            case "initiator":
+                // 第 21 轮：独立的「发起人」规则，与 applicant 同口径（发起操作人；代发起时是代发起人，不读业务主体）
+                var initiator = inst.UserId > 0 ? User.FindByID(inst.UserId) : null;
+                if (initiator != null && initiator.Enable) found.Add(initiator);
                 break;
             case "deptMember":
                 var departments = rule.Departments().ToHashSet();

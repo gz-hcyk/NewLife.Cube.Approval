@@ -363,6 +363,7 @@ public class ProcessController : ApprovalAdminEntityController<ApprovalProcess>
             "role" => "指定角色",
             "deptManager" => "部门负责人",
             "applicant" => "相对申请人",
+            "initiator" => "发起人",
             "deptMember" => "指定部门成员",
             "starterPick" => "发起人自选",
             "formContact" => "表单内联系人",
