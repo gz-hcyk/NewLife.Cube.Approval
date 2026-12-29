@@ -2,7 +2,7 @@
 
 > 给任意 NewLife.Cube WebApi 宿主用的通用审批扩展。引用包并注册，即可得到审批菜单、实体、办理接口和设计接口。用户、角色、权限、部门和审计仍用魔方，不另建账号体系。
 
-第 0 轮到第 15 轮的引擎行为都保留；第 16 轮（2026-10-25）是全量审计修复轮——堵住抄送任务可被驳回等越权路径、给同单并发办理加实例版本门（4093）、补齐租户过滤与代办脱敏、上线委托管理页。第 17 轮补上「退回补正」与「发起人终止」：驳回仍是终态，退回把单据放回同一实例的待补充；发布前增加宿主校验钩子。请假只是示例业务，不在核心包里。实现记录见 [IMPLEMENTATION.md](IMPLEMENTATION.md)。
+第 0 轮到第 15 轮的引擎行为都保留；第 16 轮（2026-10-25）是全量审计修复轮——堵住抄送任务可被驳回等越权路径、给同单并发办理加实例版本门（4093）、补齐租户过滤与代办脱敏、上线委托管理页。第 17 轮补上「退回补正」与「发起人终止」：驳回仍是终态，退回把单据放回同一实例的待补充；发布前增加宿主校验钩子。第 21 轮新增办理人规则「发起人」（initiator，派给发起操作人，代发起时为代发起人），并新增 MVC 页面包 `NewLife.Cube.Approval.Mvc`，其流程定义界面用 bpmn-js Modeler 与 FlowGraph JSON 双向转换。请假只是示例业务，不在核心包里。实现记录见 [IMPLEMENTATION.md](IMPLEMENTATION.md)。
 
 ## 包
 
@@ -10,6 +10,7 @@
 |----|------|------|
 | `NewLife.Cube.Approval` | 1.2.0 | 审批实体、发布和运行时。连接名 `Approval` |
 | `NewLife.Cube.Approval.Web` | 1.2.0 | 区域、菜单、办理/设计控制器，以及 `AddApproval` / `UseApproval`。依赖上一行 |
+| `NewLife.Cube.Approval.Mvc` | 1.2.0 | MVC 页面包（Razor）：拖拽式表单设计页与基于 bpmn-js 的流程定义界面，静态资源内嵌，调用 WebApi 包既有设计接口 |
 
 本地打包（两个 nupkg 都要放进源，Web 包会依赖引擎包）：
 
@@ -137,6 +138,16 @@ NuGet 包不带前端。`samples/web` 是一份完整的魔方 TDesign 壳，用
 
 没有这些页时，接口仍然可用。办理和委托控制器没有 `GetPage`，通用实体列表打不开它们。
 
+### MVC 页面（Razor + bpmn-js）
+
+`NewLife.Cube.Approval.Mvc` 是独立的 MVC 页面包，不依赖 Vue 前端：引用它并调用 `AddControllersWithViews()`（放在 `AddCube()` 之前），宿主即可打开：
+
+- `/ApprovalAdmin/ProcessDesign/Index` —— 流程定义列表
+- `/ApprovalAdmin/ProcessDesign/Design?id=` —— 基于 bpmn-js 18 Modeler 的流程设计界面（工具栏：撤销/重做/适应/校验/试算/保存/发布；右侧属性面板：节点名称、处理方式、办理人规则十项、字段权限、连线条件与默认出线）
+- `/ApprovalAdmin/FormDesign/Index?id=` —— 拖拽式表单设计页（PC/H5 预览）
+
+两个页面都直接调用 WebApi 包的 `/api/ApprovalAdmin/*` 接口，数据结构仍是 FlowGraph JSON / 表单 schema；bpmn-js 的运行时文件以程序集内嵌资源输出（`/ApprovalAdmin/ProcessDesign/Asset?name=`），无需宿主配置 wwwroot。
+
 ## 本仓库的示例
 
 `samples/Approval.Host` 只引用扩展包，并挂上请假示例 `samples/Approval.Leave`（`LeaveRequest`、`LeaveHost`、启动时写入的请假流程）。核心程序集里没有这些类型。
@@ -173,10 +184,11 @@ npm run dev
 |------|------|
 | `NewLife.Cube.Approval` | 可打包的引擎 |
 | `NewLife.Cube.Approval.Web` | 可打包的 WebApi 扩展 |
+| `NewLife.Cube.Approval.Mvc` | 可打包的 MVC 页面包（模板页 + bpmn-js 流程设计） |
 | `samples/Approval.Host` | 薄宿主，只注册扩展并播种请假 |
 | `samples/Approval.Leave` | 请假单和状态回写，不进核心包 |
 | `samples/web` | 可选 TDesign 页面 |
-| `Approval.Tests` | 第 0 轮到第 17 轮测试（66 个） |
+| `Approval.Tests` | 全量回归用例（86 个） |
 
 ## 有意不做
 

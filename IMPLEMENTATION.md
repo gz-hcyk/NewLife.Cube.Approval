@@ -486,3 +486,48 @@ README 与本文同步：现行权限位模型、13 张表/6 处双可见菜单�
 - 退回不新建实例，也不切换流程版本；补正内容的字段权限按开始节点计算。
 - `ResolveAssignees` 对用户/角色/部门仍不做租户过滤（第 16 轮已知项），留给宿主接入阶段统一收口。
 - 本轮只动引擎与测试，未接宿主：Approval.db、学生→魔方用户桥、组织模型、业务状态映射和平台模板校验在后续切片。
+
+## 第 21 轮：发起人办理规则与 MVC 版 bpmn-js 流程设计界面
+
+日期：2026-12-29。两项需求：① 流程节点允许设置「发起人」办理；② MVC 版结合 bpmn-js 实现流程定义界面。
+
+### 引擎：新增办理人规则 initiator（发起人）
+
+1. `FlowGraph`（`Validate` 与 `CollectErrors` 两处白名单）新增 `initiator`，顺序与前后规则一致：`user / role / deptManager / subjectCounselor / applicant / initiator / deptMember / starterPick / formContact / roleDept`。
+2. `ApprovalInstance.ResolveAssignees` 新增 `case "initiator"`：**与 applicant 同口径**——取 `inst.UserId`（发起操作人，代发起时是代发起人，不读业务主体），用户须存在且启用。按需求方确认的口径实现（选项「发起操作人（代发人）」）。
+3. `ProcessController.AssigneeLabel` 新增 `"initiator" => "发起人"`（设计接口 `Design` 的节点标签与 `PreviewAssignees` 试算均复用该方法）。
+4. Vue 设计器 `ProcessDesignView.vue` 的 `assigneeOptions` 增加 `{ label: '发起人', value: 'initiator' }`；MVC BPMN 设计器的办理人下拉同步包含该项。
+
+语义边界：`applicant`（相对申请人）与 `initiator`（发起人）目前解析结果一致，是两个并列的显式选项；`initiator` 作为独立规则代码落库，便于将来若两者的语义分化（例如申请人 → 业务主体本人）时无需迁移已有流程。
+
+### MVC 版 bpmn-js 流程定义界面（新项目 NewLife.Cube.Approval.Mvc）
+
+5. **新项目** `NewLife.Cube.Approval.Mvc`（Razor SDK，`AddRazorSupportForMvc=true`，`NewLife.Cube` 6.16.2026.1030）：与 WebApi 包（`NewLife.Cube.Approval.Web`）分立，互不引入对方 SDK；`ApprovalDesignArea : AreaBase("ApprovalAdmin")` 与 WebApi 包共用区域名，菜单同挂「审批管理」。
+6. **页面与控制器**：
+   - `ProcessDesignController`（`/ApprovalAdmin/ProcessDesign/*`）：`Index` 流程列表、`Design?id=` BPMN 设计页、`Asset?name=` 内嵌静态资源（`[AllowAnonymous]`，只放 bpmn-js 脚本与样式）。
+   - `ProcessDesign/Index.cshtml`：流程列表（名称/编码/版本/启用/入口链接）。
+   - `ProcessDesign/Design.cshtml`：自包含页（`Layout=null`），工具栏（撤销/重做/适应/校验/试算/保存/发布）+ bpmn-js 画布 + 右侧属性面板。
+7. **bpmn-js 18.33.1 Modeler 资源内嵌**：`Assets/bpmn/` 下放置 `bpmn-modeler.production.min.js`、`diagram-js.css`、`bpmn-js.css`、`bpmn-embedded.css`（字体 base64 内嵌，清理了指向缺失文件的第一段 `@font-face` 相对引用）、`approval-bpmn.css`、`approval-bpmn-core.js`、`approval-bpmn-ui.js`、`LICENSE.txt`。csproj 用 `<EmbeddedResource Include="Assets\bpmn\*" LogicalName="NewLife.Cube.Approval.Mvc.Assets.bpmn.%(Filename)%(Extension)" />`，控制器从程序集资源流输出，**不依赖宿主 wwwroot**。
+8. **BPMN ↔ FlowGraph 双向转换**（`approval-bpmn-core.js`，无 DOM 依赖，Node 下可测）：
+   - FlowGraph → BPMN XML：节点映射 `start→startEvent`、`approve→userTask`、`cc→sendTask`、`exclusive→exclusiveGateway`、`parallel→parallelGateway`、`end→endEvent`；办理人/mode/字段权限/连线条件/排序/优先级写为 `approval:*` 扩展属性（命名空间 `http://newlife.cube/approval`）；网关默认出线用 BPMN 原生 `default` 引用；布局优先 `graph.layout` 手动坐标，缺省按最长路径分层；键被清洗（非法字符/重名）时原键存 `approval:key`。
+   - BPMN 元素 → FlowGraph：`fromElements(items)` 读回节点/连线/属性，非法元素与非法 JSON 返回 problems（页面上提示）。字段权限数组、办理人 JSON 与 Vue 版 payload 同构，保存/发布/试算全部复用既有 `/api/ApprovalAdmin/Process/{Design,SaveDesign,Publish,ValidateDesign,PreviewAssignees}` 接口。
+9. **页面交互**（`approval-bpmn-ui.js`）：
+   - 自定义调色板 `ApprovalPaletteProvider`：只暴露 6 类审批节点 + 平移/套索/连线工具；自定义上下文菜单 `ApprovalContextPadProvider`：追加审批/抄送（非网关）/结束/排他/并行（非网关）+ 连线 + 删除，隐藏 bpmn-js 原生不支持的元素。
+   - 属性面板：节点（名称 / 审批处理方式 any|all|sequential / 办理人规则 10 项的完整编辑：指定成员复选、角色复选、部门下拉、上溯层级、表单字段下拉 / 字段权限可编辑·只读·隐藏表）；连线（默认出线、单条件与 and/or 组合条件编辑、优先级）。
+   - 工具栏：撤销/重做（commandStack）、适应画布、校验（错误列表点击跳转元素）、试算办理人（弹窗选模拟申请人，服务端算结果逐节点显示）、保存草稿、发布。
+   - 令牌：页面 `data-token` 从 `HttpContext.LoadToken()` 读取，请求带 `Authorization: Bearer`，同时 `credentials: 'same-origin'` 兼容 Cookie 登录态。
+10. **宿主接线**（`samples/Approval.Host`）：csproj 引用 Mvc 包；`AddControllersWithViews()` 放在 `AddCube()` 前；`app.UseApproval()` 后 `AreaBase.RegisterArea<ApprovalDesignArea>("ApprovalAdmin")` 并 `MapControllerRoute("ApprovalAreas", "{area:exists}/{controller=FormDesign}/{action=Index}/{id?}")`，与 Cube 的 `/api/{area}/...` 路由并存。`Approval.sln` 加入新项目。
+11. **前端并修复**：`samples/web/src/pages/approval/FormDesignView.vue`（并行会话的拖拽设计器改造）存在两处阻断构建的问题——`<t-tabs size="small">` 类型报错与 `<t-button ...>添加选项</button>` 标签闭合错误，本轮一并修正，`vue-tsc + vite build` 恢复通过。
+
+### 测试与验证
+
+- 新增 `Approval.Tests/Round21Tests.cs` 5 个用例：`initiator` 发布校验并落节点表、本人发起待办落在发起人并同意通过、代发起待办派给代发人（学生同意 4031）、校验收集器接受 `initiator` 并拒绝未知规则、MVC 设计页 HTML 与静态资源（JS 200 + `toBpmnXml`/`fromElements` 文本）及设计接口 `assigneeLabel=发起人`。
+- 全量 `dotnet test` **86/86 通过**（第 18 轮后基线 81 个 + Round21 5 个）。`samples/web` 的 `npm run build`（vue-tsc + vite build release）通过。
+- 真实浏览器（headless Chromium + CDP）端到端：设计页渲染 5 个节点 2 条连线、无报错；选中节点打开属性面板、办理人规则切换为「发起人」、校验通过、保存草稿成功；回读 `/api/ApprovalAdmin/Process/Design` 草稿确认 `assignee.type=initiator`。
+
+### 边界与未做
+
+- `approval:*` 扩展属性只走 `$attrs`（moddle 的 `target.$attrs['approval:xxx']`），往返不丢；不使用 bpmn-js 属性面板 ffp 插件。
+- `/api` 侧仍由 WebApi 包提供；MVC 包单独立项，不改变 6.16 WebApi 宿主已有能力。
+- bpmn-js 的 bpmndi 布局只保留节点坐标，不保留连线折点的手工调整（保存时按节点位置重算折点）。
+- 转换核心的 Node 冒烟脚本未入库为测试项目，只在浏览器端到端与 Round21 HTTP 用例中验证。
