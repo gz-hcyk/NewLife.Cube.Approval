@@ -8,9 +8,9 @@
 
 | 包 | 版本 | 作用 |
 |----|------|------|
-| `NewLife.Cube.Approval` | 1.2.0 | 审批实体、发布和运行时。连接名 `Approval` |
-| `NewLife.Cube.Approval.Web` | 1.2.0 | 区域、菜单、办理/设计控制器，以及 `AddApproval` / `UseApproval`。依赖上一行 |
-| `NewLife.Cube.Approval.Mvc` | 1.2.0 | MVC 页面包（Razor）：拖拽式表单设计页与基于 bpmn-js 的流程定义界面，静态资源内嵌，调用 WebApi 包既有设计接口 |
+| `NewLife.Cube.Approval` | 1.3.0 | 审批实体、发布和运行时。连接名 `Approval` |
+| `NewLife.Cube.Approval.Web` | 1.3.0 | 区域、菜单、办理/设计控制器，以及 `AddApproval` / `UseApproval`。依赖上一行 |
+| `NewLife.Cube.Approval.Mvc` | 1.3.0 | MVC 页面包（Razor）：拖拽式表单设计页与基于 bpmn-js 的流程定义界面，静态资源内嵌，调用 WebApi 包既有设计接口 |
 
 本地打包（三个 nupkg 都要放进源；Web/Mvc 包依赖引擎包）：
 
@@ -18,7 +18,7 @@
 dotnet pack Approval.sln -c Release -o artifacts
 ```
 
-三个包共用 `Directory.Build.props` 的 `Version`，发版时用同名 git 标签（如 `1.2.0`）触发 `.github/workflows/release.yml`，自动打包三个 nupkg 并推 GitHub Packages、创建 Release。
+三个包共用 `Directory.Build.props` 的 `Version`，发版时用同名 git 标签（如 `1.3.0`）触发 `.github/workflows/release.yml`，自动打包三个 nupkg 并推 GitHub Packages、创建 Release。
 
 ## 下游怎么跟进更新
 
@@ -27,7 +27,7 @@ dotnet pack Approval.sln -c Release -o artifacts
 3. **改版本**：只改 `<PackageReference>` 的 `Version`，三个包版本一致（统一用同一个版本号）。
 
 ```xml
-<PackageReference Include="NewLife.Cube.Approval.Web" Version="1.2.0" />
+<PackageReference Include="NewLife.Cube.Approval.Web" Version="1.3.0" />
 ```
 
 ```xml
@@ -40,7 +40,7 @@ dotnet pack Approval.sln -c Release -o artifacts
 已有 Cube WebApi 宿主时，加上 Web 包即可，不必复制控制器或实体。
 
 ```xml
-<PackageReference Include="NewLife.Cube.Approval.Web" Version="1.2.0" />
+<PackageReference Include="NewLife.Cube.Approval.Web" Version="1.3.0" />
 ```
 
 连接名是 `Approval`。可以单独一个库，也可以和宿主库指向同一个文件。用户和角色仍在 `Membership`。

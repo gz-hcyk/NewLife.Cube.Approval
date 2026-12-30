@@ -1,8 +1,32 @@
 # 更新日志
 
-本文件记录对外可引用的变更。三个可打包包共用一个版本号（`Directory.Build.props` 的 `Version`），发版时在 git tag 上打同名标签（如 `1.2.0`），CI 按标签版本打包。
+本文件记录对外可引用的变更。三个可打包包共用一个版本号（`Directory.Build.props` 的 `Version`），发版时在 git tag 上打同名标签（如 `1.3.0`），CI 按标签版本打包。
 
 格式参照 Keep a Changelog。**破坏性**一节列出升级时必须处理的事项。
+
+## 1.3.0（2026-12-30，tag `1.3.0`）
+
+覆盖第 22–23 轮。第 22 轮新增表单表达式引擎（计算字段 / 显隐 / 条件必填联动），第 23 轮新增魔方工作台审批 KPI 部件。
+
+### 新增
+
+- **表单表达式引擎**（第 22 轮）：`FormExpression`（Jint 4.19 沙箱，`Interop.Enabled=false`，2000 语句 / 200ms 上限，无 IO 无 CLR）；27 个白名单函数与 `applicant/initiator/instance` 上下文对象；`FormSchema` 新增 `compute`/`computeType`/`visible`/`requiredWhen` 四个字段属性，旧结构零改动。
+- **计算字段**（第 22 轮）：`compute` 由服务端求值回填，客户端提交值不采信（`DropComputed`）；显隐表达式为 false 的字段按隐藏处理（不拦必填、不可提交）；`requiredWhen` 为 false 时释放必填。
+- **字段视图契约扩展**（第 22 轮）：`FieldView` 新增 `computed/compute/visible/requiredWhen`，`FieldRules.Views` 增加带 `FormContext` 的重载；发起页与办理页的字段清单带求值结果。
+- **前端**（第 22 轮）：`formField.ts` 类型契约与设计期校验覆盖表达式；`exprEval.ts` 做本地预演；表单设计器属性面板新增计算/显隐/条件必填输入与函数提示；办理台按表达式联动并排除计算字段提交。
+- **工作台审批 KPI 部件**（第 23 轮）：Web 包内置三张魔方工作台 KPI 小卡（`IWidget`，`Category = "Approval"`），由 Cube `WidgetManager` 自动扫描并出现在 `/api/Admin/Index/Dashboard` 的 `kpis`：
+  - `ApprovalTodo`「审批待办」= `ApprovalTask.Inbox`，跳 `/Approval/Runtime`；
+  - `ApprovalDone`「审批已办」= `ApprovalTask.Done`，跳 `/Approval/Runtime?tab=done`；
+  - `ApprovalCc`「未读抄送」= `ApprovalTask.CcInbox`，跳 `/Approval/Runtime?tab=cc`。
+  三卡均为个人数据（不设 `AdminOnly`/`Permission`），未登录按 0 返回；口径与办理台列表同源，含有效委托代办。
+- **示例前端接入**（第 23 轮）：`samples/web` 仪表盘顶部展示三张审批 KPI 卡，点击跳办理台对应页签；办理台支持 `?tab=done|cc|drafts|search` 初始页签。
+
+### 升级注意
+
+- 核心包新增依赖 `Jint` 4.19.0（及其 `Acornima`）；宿主还原包即可。
+- 第 22 轮无表结构变更：表达式信息全部存在 `ApprovalFormVersion.Schema` JSON 内。
+- 第 23 轮无表结构变更、无新增依赖。下游宿主引用 `NewLife.Cube.Approval.Web` 后重启即可在工作台看到三张卡，可在 `/Cube/Widget` 启用/禁用或调整分组。
+- 跳转地址为 SPA 路由 `/Approval/Runtime` 形态；非 `samples/web` 的宿主若前端路由不同，可在自己的前端按 `url` 改写或忽略。
 
 ## 1.2.0（2026-12-29，tag `1.2.0`）
 
@@ -53,32 +77,3 @@
 
 首个可用版本：表单/流程发布、发起与代发起、或签/会签/依次审批、转办、撤回、重提、排他网关、成对并行、抄送已阅、加签、监控、字段权限、分类、10 类办理人规则中的 9 类（`initiator` 于 1.2.0 加入）、业务宿主事件 `ApprovalHost.InstanceChanged`。引擎拆为 `NewLife.Cube.Approval` 与 `NewLife.Cube.Approval.Web` 两个包。
 
-## 未发布（第 22 轮，2026-12-30）
-
-### 新增
-
-- **表单表达式引擎**：`FormExpression`（Jint 4.19 沙箱，`Interop.Enabled=false`，2000 语句 / 200ms 上限，无 IO 无 CLR）；27 个白名单函数与 `applicant/initiator/instance` 上下文对象；`FormSchema` 新增 `compute`/`computeType`/`visible`/`requiredWhen` 四个字段属性，旧结构零改动。
-- **计算字段**：`compute` 由服务端求值回填，客户端提交值不采信（`DropComputed`）；显隐表达式为 false 的字段按隐藏处理（不拦必填、不可提交）；`requiredWhen` 为 false 时释放必填。
-- **字段视图契约扩展**：`FieldView` 新增 `computed/compute/visible/requiredWhen`，`FieldRules.Views` 增加带 `FormContext` 的重载；发起页与办理页的字段清单带求值结果。
-- **前端**：`formField.ts` 类型契约与设计期校验覆盖表达式；`exprEval.ts` 做本地预演；表单设计器属性面板新增计算/显隐/条件必填输入与函数提示；办理台按表达式联动并排除计算字段提交。
-
-### 升级注意
-
-- 核心包新增依赖 `Jint` 4.19.0（及其 `Acornima`）；宿主还原包即可。
-- 本轮无表结构变更：表达式信息全部存在 `ApprovalFormVersion.Schema` JSON 内。
-
-## 未发布（第 23 轮，2026-12-30）
-
-### 新增
-
-- **工作台审批 KPI 部件**：Web 包内置三张魔方工作台 KPI 小卡（`IWidget`，`Category = "Approval"`），由 Cube `WidgetManager` 自动扫描并出现在 `/api/Admin/Index/Dashboard` 的 `kpis`：
-  - `ApprovalTodo`「审批待办」= `ApprovalTask.Inbox`，跳 `/Approval/Runtime`；
-  - `ApprovalDone`「审批已办」= `ApprovalTask.Done`，跳 `/Approval/Runtime?tab=done`；
-  - `ApprovalCc`「未读抄送」= `ApprovalTask.CcInbox`，跳 `/Approval/Runtime?tab=cc`。
-  三卡均为个人数据（不设 `AdminOnly`/`Permission`），未登录按 0 返回；口径与办理台列表同源，含有效委托代办。
-- **示例前端接入**：`samples/web` 仪表盘顶部展示三张审批 KPI 卡，点击跳办理台对应页签；办理台支持 `?tab=done|cc|drafts|search` 初始页签。
-
-### 升级注意
-
-- 无表结构变更，无新增依赖。下游宿主引用 `NewLife.Cube.Approval.Web` 后重启即可在工作台看到三张卡，可在 `/Cube/Widget` 启用/禁用或调整分组。
-- 跳转地址为 SPA 路由 `/Approval/Runtime` 形态；非 `samples/web` 的宿主若前端路由不同，可在自己的前端按 `url` 改写或忽略。
