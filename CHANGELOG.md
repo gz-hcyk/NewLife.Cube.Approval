@@ -52,3 +52,17 @@
 ## 1.0.0（2026-10-10，tag `1.0`）
 
 首个可用版本：表单/流程发布、发起与代发起、或签/会签/依次审批、转办、撤回、重提、排他网关、成对并行、抄送已阅、加签、监控、字段权限、分类、10 类办理人规则中的 9 类（`initiator` 于 1.2.0 加入）、业务宿主事件 `ApprovalHost.InstanceChanged`。引擎拆为 `NewLife.Cube.Approval` 与 `NewLife.Cube.Approval.Web` 两个包。
+
+## 未发布（第 22 轮，2026-12-30）
+
+### 新增
+
+- **表单表达式引擎**：`FormExpression`（Jint 4.19 沙箱，`Interop.Enabled=false`，2000 语句 / 200ms 上限，无 IO 无 CLR）；27 个白名单函数与 `applicant/initiator/instance` 上下文对象；`FormSchema` 新增 `compute`/`computeType`/`visible`/`requiredWhen` 四个字段属性，旧结构零改动。
+- **计算字段**：`compute` 由服务端求值回填，客户端提交值不采信（`DropComputed`）；显隐表达式为 false 的字段按隐藏处理（不拦必填、不可提交）；`requiredWhen` 为 false 时释放必填。
+- **字段视图契约扩展**：`FieldView` 新增 `computed/compute/visible/requiredWhen`，`FieldRules.Views` 增加带 `FormContext` 的重载；发起页与办理页的字段清单带求值结果。
+- **前端**：`formField.ts` 类型契约与设计期校验覆盖表达式；`exprEval.ts` 做本地预演；表单设计器属性面板新增计算/显隐/条件必填输入与函数提示；办理台按表达式联动并排除计算字段提交。
+
+### 升级注意
+
+- 核心包新增依赖 `Jint` 4.19.0（及其 `Acornima`）；宿主还原包即可。
+- 本轮无表结构变更：表达式信息全部存在 `ApprovalFormVersion.Schema` JSON 内。

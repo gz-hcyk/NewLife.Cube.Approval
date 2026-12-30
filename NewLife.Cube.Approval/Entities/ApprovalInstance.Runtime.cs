@@ -64,10 +64,15 @@ public partial class ApprovalInstance
         var startNode = graph.Nodes.FirstOrDefault(e => e.Type == "start")
             ?? throw new ApprovalException(4222, "流程没有开始节点");
         var startRules = FieldRules.ForNode(graph, startNode.Key);
-        FieldRules.GuardStart(posted, startRules, FormSchema.Keys(schema));
+        // 第 22 轮：先做表达式求值，计算字段由服务端回填；客户端提交的计算值不采信
+        var startContext = FormContext.ForStart(op, subject.ID);
+        var preEval = FormRuntime.Apply(schema, posted, startContext);
+        FieldRules.DropComputed(posted, preEval);
+        FieldRules.GuardStart(posted, startRules, FormSchema.Keys(schema), preEval);
         // 先归一化（学生/辅导员由服务端回填），再按字段定义做必填与类型校验，避免服务端自己填的键被判缺失
         var data = NormalizeForm(posted.ToJsonString(), args.Proxy, subject.ID, out var counselorId);
-        FieldRules.Validate(schema, data, startRules);
+        // 归一化可能改变表达式输入（学生/辅导员），重新求值后做校验
+        FieldRules.ValidateStart(schema, data, startRules, startContext);
         AttachPicks(data, args.AssigneePicks);
         if (needsCounselor)
         {
@@ -482,9 +487,16 @@ public partial class ApprovalInstance
             var current = FieldRules.ParseObject(ApprovalFormData.FindById(inst.Id)?.Data);
             var posted = data.IsNullOrEmpty() ? null : FieldRules.ParseObject(data);
             var startRules = FieldRules.ForNode(graph, startNode.Key);
+            var resubmitContext = FormContext.ForInstance(inst);
+            if (posted != null)
+            {
+                // 计算字段由服务端重新求值，不采信客户端提交的计算值
+                var pre = FormRuntime.Apply(schema, posted, resubmitContext);
+                FieldRules.DropComputed(posted, pre);
+            }
             var merged = FieldRules.Merge(current, posted, startRules, FormSchema.Keys(schema), inst.SubjectUserId);
             var normalized = NormalizeForm(merged.ToJsonString(), inst.ProxyUserId > 0, inst.SubjectUserId, out var counselorId);
-            FieldRules.Validate(schema, normalized, startRules);
+            FieldRules.ValidateStart(schema, normalized, startRules, resubmitContext);
             AttachPicks(normalized, assigneePicks);
             if (nodes.Any(e => e.AssigneeType == "subjectCounselor"))
             {
@@ -1080,9 +1092,19 @@ public partial class ApprovalInstance
         var schema = SchemaOf(inst.FormVersionId);
         var current = FieldRules.ParseObject(ApprovalFormData.FindById(inst.Id)?.Data);
         var rules = FieldRules.ForNode(graph, nodeKey);
-        var merged = FieldRules.Merge(current, FieldRules.ParseObject(data), rules, FormSchema.Keys(schema), inst.SubjectUserId);
+        var posted = FieldRules.ParseObject(data);
+        var context = FormContext.ForInstance(inst);
+        var preEval = FormRuntime.Apply(schema, posted, context);
+        // 计算字段的结果以服务端求值为准，客户端提交值不参与合并；被显隐表达式隐藏的字段不能提交
+        foreach (var key in posted.Select(e => e.Key).ToList())
+        {
+            if (preEval.Hidden.Contains(key))
+                throw new ApprovalException(4221, "隐藏字段不可提交：" + key);
+        }
+        FieldRules.DropComputed(posted, preEval);
+        var merged = FieldRules.Merge(current, posted, rules, FormSchema.Keys(schema), inst.SubjectUserId);
         // 办理侧只校验本节点可编辑的必填字段：其余字段属别的节点，不该因为此节点没填而被拦
-        FieldRules.Validate(schema, merged, rules);
+        FieldRules.ValidateHandle(schema, merged, rules, context);
         SaveForm(inst, merged, op, now);
     }
 

@@ -134,7 +134,7 @@ public class RuntimeController : ControllerBaseX
     {
         try
         {
-            _ = Current();
+            var user = Current();
             var process = ApprovalProcess.FindById(processId)
                 ?? throw new ApprovalException(4041, "流程不存在");
             if (process.PublishedVersionId <= 0)
@@ -144,11 +144,12 @@ public class RuntimeController : ControllerBaseX
             var graph = FlowGraph.Parse(version.Definition);
             var start = graph.Nodes.FirstOrDefault(e => e.Type == "start");
             var schema = version.FormVersionId > 0 ? ApprovalFormVersion.FindById(version.FormVersionId)?.Schema : null;
+            // 字段视图带表达式元数据与初始求值（空表单），前端据此做联动的本地预演
             return Json(0, "ok", new
             {
                 processId = process.Id,
                 name = process.Name,
-                fields = FieldRules.Views(schema, start),
+                fields = FieldRules.Views(schema, start, null, FormContext.ForStart(user)),
                 picks = graph.Nodes
                     .Where(node => node.Assignee?.Type == "starterPick")
                     .Select(node => new { nodeKey = node.Key, name = node.Name }),
@@ -589,10 +590,12 @@ public class RuntimeController : ControllerBaseX
         version ??= ApprovalProcessVersion.FindById(inst.ProcessVersionId);
         var graph = version == null || version.Definition.IsNullOrEmpty() ? new FlowGraph() : FlowGraph.Parse(version.Definition);
         var schema = inst.FormVersionId > 0 ? ApprovalFormVersion.FindById(inst.FormVersionId)?.Schema : null;
+        var data = ApprovalFormData.FindById(inst.Id)?.Data;
+        var context = FormContext.ForInstance(inst);
         return graph.Nodes.Select(node => new
         {
             nodeKey = node.Key,
-            fields = FieldRules.Views(schema, node),
+            fields = FieldRules.Views(schema, node, data, context),
         });
     }
 

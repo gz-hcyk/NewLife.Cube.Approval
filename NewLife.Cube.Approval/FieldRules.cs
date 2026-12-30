@@ -27,12 +27,21 @@ public static class FieldRules
         Views(schema, node, null);
 
     /// <summary>给界面用的字段清单，可附加已保存的表单值。</summary>
-    public static IList<FieldView> Views(String? schema, FlowNode? node, String? data)
+    public static IList<FieldView> Views(String? schema, FlowNode? node, String? data) =>
+        Views(schema, node, data, null);
+
+    /// <summary>
+    /// 给界面用的字段清单，附表达式求值结果。传入上下文时会计算显隐、条件必填并回填计算值；
+    /// 不传则只返回原始定义（设计器、岗位配置等静态场景）。
+    /// </summary>
+    public static IList<FieldView> Views(String? schema, FlowNode? node, String? data, FormContext? context)
     {
         var rules = ForNode(node);
         var values = data.IsNullOrEmpty() ? null : ParseObject(data);
+        var evaluation = context != null ? FormRuntime.Apply(schema, values ?? new JsonObject(), context) : null;
+        if (context != null && values == null) values = evaluation!.Data;
 
-        return FormSchema.LabelsDetailed(schema).Select(field =>
+        var list = FormSchema.LabelsDetailed(schema).Select(field =>
         {
             var view = new FieldView
             {
@@ -48,12 +57,65 @@ public static class FieldRules
                 Max = field.Max,
                 Options = field.Options.Select(option => new OptionView { Label = option.Label, Value = option.Value }).ToList(),
                 Access = rules.TryGetValue(field.Key, out var access) ? access : "editable",
+                Compute = field.Compute,
+                Visible = field.Visible,
+                RequiredWhen = field.RequiredWhen,
             };
 
             if (field.Default != null) view.Default = JsonNode.Parse(field.Default);
             if (values != null && values.TryGetPropertyValue(field.Key, out var saved)) view.Value = saved?.DeepClone();
             return view;
         }).ToList();
+
+        if (evaluation != null) ApplyEvaluation(list, evaluation);
+        return list;
+    }
+
+    /// <summary>给已做表达式求值的字段清单附上显隐与条件必填。被显隐表达式隐藏的字段改为 hidden。</summary>
+    public static void ApplyEvaluation(IList<FieldView> views, FormEvaluation evaluation)
+    {
+        foreach (var view in views)
+        {
+            if (evaluation.Hidden.Contains(view.Key)) view.Access = "hidden";
+            if (evaluation.NotRequired.Contains(view.Key)) view.Required = false;
+            view.Computed = evaluation.Computed.Contains(view.Key);
+        }
+    }
+
+    /// <summary>
+    /// 发起侧校验：先回填计算字段，再按表达式结果（隐藏/条件免填）限定必填范围，最后做类型校验。
+    /// 没有表达式的表单与旧行为完全等价。
+    /// </summary>
+    public static FormEvaluation ValidateStart(String? schema, JsonObject data, IReadOnlyDictionary<String, String>? rules, FormContext context)
+    {
+        var evaluation = FormRuntime.Apply(schema, data, context);
+        ValidateEvaluated(schema, data, rules, evaluation);
+        return evaluation;
+    }
+
+    /// <summary>办理侧校验，口径同 <see cref="ValidateStart"/>。</summary>
+    public static FormEvaluation ValidateHandle(String? schema, JsonObject data, IReadOnlyDictionary<String, String>? rules, FormContext context)
+    {
+        var evaluation = FormRuntime.Apply(schema, data, context);
+        // 办理阶段隐藏字段可能在上个节点填过，保留原值即可，不再要求本节点填
+        ValidateEvaluated(schema, data, rules, evaluation);
+        return evaluation;
+    }
+
+    private static void ValidateEvaluated(String? schema, JsonObject data, IReadOnlyDictionary<String, String>? rules, FormEvaluation evaluation)
+    {
+        var fields = FormSchema.LabelsDetailed(schema);
+        if (fields.Count == 0) return;
+        var required = FormSchema.RequiredKeys(schema, rules);
+        required.ExceptWith(evaluation.Hidden);
+        required.ExceptWith(evaluation.NotRequired);
+        FormSchema.ValidateValues(data, fields, required);
+    }
+
+    /// <summary>计算字段由服务端求值，客户端提交的计算值忽略。</summary>
+    public static void DropComputed(JsonObject posted, FormEvaluation evaluation)
+    {
+        foreach (var key in evaluation.Computed) posted.Remove(key);
     }
 
     /// <summary>某个节点的字段权限表。</summary>
@@ -90,10 +152,18 @@ public static class FieldRules
     /// <summary>发起时：隐藏字段不能出现，未知字段拒绝。只读字段除学生外不能由客户端写入。</summary>
     public static void GuardStart(JsonObject posted, IReadOnlyDictionary<String, String> rules, ISet<String> schemaKeys)
     {
+        GuardStart(posted, rules, schemaKeys, null);
+    }
+
+    /// <summary>发起时校验，附加表达式求值结果：被显隐表达式隐藏的字段等同 hidden。</summary>
+    public static void GuardStart(JsonObject posted, IReadOnlyDictionary<String, String> rules, ISet<String> schemaKeys, FormEvaluation? evaluation)
+    {
         foreach (var key in posted.Select(e => e.Key).ToList())
         {
             if (!schemaKeys.Contains(key))
                 throw new ApprovalException(4221, "表单没有这个字段：" + key);
+            if (evaluation != null && evaluation.Hidden.Contains(key))
+                throw new ApprovalException(4221, "隐藏字段不可提交：" + key);
             var access = AccessOf(rules, key);
             if (access == "hidden")
                 throw new ApprovalException(4221, "隐藏字段不可提交：" + key);
@@ -202,6 +272,18 @@ public sealed class FieldView
 
     /// <summary>下拉与多选的选项。</summary>
     public List<OptionView> Options { get; set; } = [];
+
+    /// <summary>该字段由计算表达式得出（只读，客户端提交值被忽略）。</summary>
+    public Boolean Computed { get; set; }
+
+    /// <summary>计算表达式原文，供前端本地预演。</summary>
+    public String? Compute { get; set; }
+
+    /// <summary>显隐表达式原文，供前端本地预演。</summary>
+    public String? Visible { get; set; }
+
+    /// <summary>条件必填表达式原文，供前端本地预演。</summary>
+    public String? RequiredWhen { get; set; }
 
     /// <summary>默认值。</summary>
     public JsonNode? Default { get; set; }

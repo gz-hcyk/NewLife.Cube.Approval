@@ -55,14 +55,14 @@
           <t-form-item v-for="field in visibleHandleFields" :key="field.key" :label="field.label">
             <div class="field-cell">
               <form-field-input
-                v-if="field.access === 'editable'"
+                v-if="!handleReadonly(field)"
                 :field="field"
-                :model-value="editValues[field.key]"
+                :model-value="handleValue(field.key)"
                 :people="peopleOptions"
                 :departments="deptOptions"
                 @update:model-value="(value) => (editValues[field.key] = value)"
               />
-              <form-field-input v-else :field="field" :model-value="editValues[field.key]" disabled />
+              <form-field-input v-else :field="field" :model-value="handleValue(field.key)" disabled />
               <div v-if="field.hint" class="field-hint">{{ field.hint }}</div>
             </div>
           </t-form-item>
@@ -120,9 +120,10 @@
           <div class="field-cell">
             <form-field-input
               :field="field"
-              :model-value="fieldValues[field.key]"
+              :model-value="startValue(field.key)"
               :people="peopleOptions"
               :departments="deptOptions"
+              :disabled="startReadonly(field)"
               @update:model-value="(value) => (fieldValues[field.key] = value)"
             />
             <div v-if="field.hint" class="field-hint">{{ field.hint }}</div>
@@ -137,9 +138,10 @@
           <div class="field-cell">
             <form-field-input
               :field="field"
-              :model-value="fieldValues[field.key]"
+              :model-value="startValue(field.key)"
               :people="peopleOptions"
               :departments="deptOptions"
+              :disabled="startReadonly(field)"
               @update:model-value="(value) => (fieldValues[field.key] = value)"
             />
             <div v-if="field.hint" class="field-hint">{{ field.hint }}</div>
@@ -175,6 +177,7 @@ import { getApi, postApi, type ApiEnvelope } from '@/api/http';
 import FlowChart from './FlowChart.vue';
 import FormFieldInput from './FormFieldInput.vue';
 import type { DesignField } from './formField';
+import { evaluateForm } from './exprEval';
 import { edgeCaption, instanceMarks, type ChartEdge, type ChartNode, type NodeMark } from './flowChart';
 
 defineProps<{ area?: string; controller?: string; title?: string }>();
@@ -208,6 +211,10 @@ interface FieldRule extends DesignField {
   key: string;
   label: string;
   access: string;
+  computed?: boolean;
+  compute?: string;
+  visible?: string;
+  requiredWhen?: string;
 }
 interface NodeFields {
   nodeKey: string;
@@ -222,6 +229,7 @@ interface InstanceView {
   processId: number;
   userId: number;
   userName: string;
+  subjectUserId: number;
   subjectName: string;
   proxyName?: string;
   formData?: string;
@@ -358,6 +366,10 @@ function normalizeField(field: Partial<FieldRule>): FieldRule {
     max: field.max,
     options: field.options || [],
     access: field.access || 'editable',
+    computed: !!field.computed,
+    compute: field.compute,
+    visible: field.visible,
+    requiredWhen: field.requiredWhen,
     default: field.default,
   };
 }
@@ -367,9 +379,46 @@ const handleFields = computed(() => {
   const node = nodes.find((item) => item.nodeKey === (activeTask.value?.nodeKey || nodeKey));
   return (node?.fields || []).map(normalizeField);
 });
-const visibleHandleFields = computed(() => handleFields.value.filter((field) => field.access !== 'hidden'));
-const visibleStartFields = computed(() => startFields.value.filter((field) => field.access !== 'hidden' && field.key !== 'studentUserId' && field.key !== 'counselorUserId'));
+const visibleHandleFields = computed(() => {
+  const evaluated = handleRule.value;
+  return handleFields.value.filter((field) => field.access !== 'hidden' && !evaluated.hidden.has(field.key));
+});
+const visibleStartFields = computed(() => {
+  const evaluated = startRule.value;
+  return startFields.value.filter(
+    (field) => field.access !== 'hidden' && !evaluated.hidden.has(field.key) && field.key !== 'studentUserId' && field.key !== 'counselorUserId',
+  );
+});
 const counselorAccess = computed(() => startFields.value.find((field) => field.key === 'counselorUserId')?.access || 'editable');
+
+/** 发起/提交前的表达式本地预演：回填计算字段、判定显隐与条件必填（最终以服务端为准）。 */
+const startRule = computed(() =>
+  evaluateForm(startFields.value, fieldValues.value, {
+    userId: me.value?.id ?? 0,
+    subjectUserId: start.value.proxy ? start.value.subjectUserId ?? 0 : me.value?.id ?? 0,
+  }),
+);
+const handleRule = computed(() =>
+  evaluateForm(handleFields.value, editValues.value, {
+    userId: detail.value?.userId ?? 0,
+    subjectUserId: detail.value?.subjectUserId ?? 0,
+    instanceId: Number(detail.value?.instanceId || 0),
+    round: detail.value?.round ?? 0,
+  }),
+);
+/** 计算字段在界面上的值：以本地预演结果为准（提交仍由服务端重新求值）。 */
+function startValue(key: string) {
+  return startRule.value.computed.has(key) ? startRule.value.values[key] : fieldValues.value[key];
+}
+function handleValue(key: string) {
+  return handleRule.value.computed.has(key) ? handleRule.value.values[key] : editValues.value[key];
+}
+function startReadonly(field: FieldRule) {
+  return field.access === 'readonly' || startRule.value.computed.has(field.key);
+}
+function handleReadonly(field: FieldRule) {
+  return field.access !== 'editable' || handleRule.value.computed.has(field.key);
+}
 const canWithdraw = computed(() => !!detail.value && detail.value.status === 1 && detail.value.userId === me.value?.id);
 const canResubmit = computed(() => !!detail.value && detail.value.status === 0 && detail.value.userId === me.value?.id);
 const chart = computed(() => {
@@ -526,16 +575,19 @@ async function runSearch() {
 }
 function editablePayload() {
   const data: Record<string, unknown> = {};
-  visibleHandleFields.value.filter((field) => field.access === 'editable').forEach((field) => {
-    data[field.key] = editValues.value[field.key] ?? '';
-  });
+  visibleHandleFields.value
+    .filter((field) => field.access === 'editable' && !handleRule.value.computed.has(field.key))
+    .forEach((field) => {
+      data[field.key] = editValues.value[field.key] ?? '';
+    });
   return JSON.stringify(data);
 }
 
-/** 前端必填拦截。服务端仍会再校验一遍，这里只是让用户少跑一趟。 */
-function missingRequired(fields: FieldRule[], values: Record<string, unknown>) {
+/** 前端必填拦截。服务端仍会再校验一遍，这里只是让用户少跑一趟；required 按表达式求值后的结果收窄。 */
+function missingRequired(fields: FieldRule[], values: Record<string, unknown>, requiredKeys?: Set<string>) {
   return fields.find((field) => {
     if (!field.required || field.access === 'readonly') return false;
+    if (requiredKeys && !requiredKeys.has(field.key)) return false;
     const value = values[field.key];
     if (value == null || value === '') return true;
     if (Array.isArray(value)) return value.length === 0;
@@ -555,7 +607,7 @@ function onProcessChange() {
 
 async function agree() {
   if (!detail.value || !activeTask.value) return;
-  const missing = missingRequired(visibleHandleFields.value, editValues.value);
+  const missing = missingRequired(visibleHandleFields.value, editValues.value, handleRule.value.required);
   if (missing) {
     MessagePlugin.warning(`请填写${missing.label}`);
     return;
@@ -679,7 +731,7 @@ function startPayload(studentId: number) {
   const data: Record<string, unknown> = { studentUserId: studentId };
   if (counselorAccess.value !== 'hidden' && start.value.counselorUserId) data.counselorUserId = start.value.counselorUserId;
   visibleStartFields.value.forEach((field) => {
-    if (field.access === 'readonly') return;
+    if (field.access === 'readonly' || startRule.value.computed.has(field.key)) return;
     data[field.key] = fieldValues.value[field.key] ?? '';
   });
   return JSON.stringify(data);
@@ -706,7 +758,7 @@ async function submitStart() {
     MessagePlugin.warning('选人名单不可用：办理人选择需要「选人」权限，请联系管理员');
     return;
   }
-  const missingField = missingRequired(visibleStartFields.value, fieldValues.value);
+  const missingField = missingRequired(visibleStartFields.value, startRule.value.values, startRule.value.required);
   if (missingField) {
     MessagePlugin.warning(`请填写${missingField.label}`);
     return;
@@ -803,7 +855,7 @@ async function openResubmit() {
 }
 async function submitResubmit() {
   if (!detail.value) return;
-  const missingField = missingRequired(visibleStartFields.value, fieldValues.value);
+  const missingField = missingRequired(visibleStartFields.value, startRule.value.values, startRule.value.required);
   if (missingField) {
     MessagePlugin.warning(`请填写${missingField.label}`);
     return;
@@ -812,7 +864,7 @@ async function submitResubmit() {
   try {
     const data: Record<string, unknown> = {};
     visibleStartFields.value.forEach((field) => {
-      if (field.access === 'readonly') return;
+      if (field.access === 'readonly' || startRule.value.computed.has(field.key)) return;
       data[field.key] = fieldValues.value[field.key] ?? '';
     });
     await unwrap(postApi('/Approval/Runtime/Resubmit', {

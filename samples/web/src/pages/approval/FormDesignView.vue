@@ -57,6 +57,8 @@
                 <span class="field-label">{{ field.label || field.key || '未命名字段' }}</span>
                 <t-tag v-if="field.required" theme="danger" variant="light" size="small">必填</t-tag>
                 <t-tag v-if="field.search" theme="warning" variant="light" size="small">可检索</t-tag>
+                <t-tag v-if="field.compute?.trim()" theme="primary" variant="light" size="small">计算</t-tag>
+                <t-tag v-if="field.visible?.trim()" theme="default" variant="light" size="small">联动</t-tag>
                 <span class="field-type">{{ typeLabel(field.type) }}</span>
               </div>
               <div class="field-key">{{ field.key }}</div>
@@ -179,6 +181,20 @@
                 <t-switch v-else-if="currentField.type === 'switch'" v-model="currentField.boolDefault" />
                 <span v-else class="tip">该类型暂不支持默认值</span>
               </t-form-item>
+              <t-form-item v-if="computeSupported(currentField)" label="计算表达式">
+                <t-textarea v-model="currentField.compute" :autosize="{ minRows: 2, maxRows: 4 }" placeholder="如 days * 2，服务端求值回填；留空表示普通字段" />
+              </t-form-item>
+              <t-form-item label="显隐表达式">
+                <t-textarea v-model="currentField.visible" :autosize="{ minRows: 2, maxRows: 4 }" placeholder="如 days > 7，为 false 时隐藏" />
+              </t-form-item>
+              <t-form-item label="条件必填">
+                <t-textarea v-model="currentField.requiredWhen" :autosize="{ minRows: 2, maxRows: 4 }" placeholder="如 days > 7，为 false 时不拦必填" />
+              </t-form-item>
+              <div class="expr-help">
+                <span class="tip">可用函数：IF/AND/OR/NOT/SUM/MAX/MIN/ROUND/ABS/CEIL/FLOOR/LEN/CONCAT/LEFT/RIGHT/MID/TRIM/UPPER/LOWER/INCLUDES/EMPTY/COALESCE/NUM/STR/NOW/TODAY/DAYS</span>
+                <span class="tip">可用对象：applicant.userId / applicant.departmentId / initiator.* / instance.*</span>
+                <span class="tip">示例：days * 2、IF(days &gt; 7, '需说明', '')、applicant.departmentId == 2</span>
+              </div>
             </t-form>
             <p v-if="fieldError(currentField)" class="field-error">{{ fieldError(currentField) }}</p>
           </template>
@@ -202,6 +218,7 @@ import { MessagePlugin } from 'tdesign-vue-next';
 import { getApi, postApi, type ApiEnvelope } from '@/api/http';
 import FormFieldInput from './FormFieldInput.vue';
 import { FIELD_TYPE_OPTIONS, fieldError, supportsDefault, type DesignField, type FieldType } from './formField';
+import { evalExpr, truthy } from './exprEval';
 
 defineProps<{ area?: string; controller?: string; title?: string }>();
 
@@ -234,6 +251,10 @@ interface RawField {
   min?: number;
   max?: number;
   default?: unknown;
+  compute?: string;
+  computeType?: string;
+  visible?: string;
+  requiredWhen?: string;
   options?: { label?: string; value?: string }[];
 }
 
@@ -242,6 +263,9 @@ interface DraftField extends DesignField {
   textDefault: string;
   numberDefault?: number;
   boolDefault: boolean;
+  compute?: string;
+  visible?: string;
+  requiredWhen?: string;
 }
 
 /** 画布 Tab：设计 / PC 预览 / H5 预览。 */
@@ -279,11 +303,14 @@ const isNumber = computed(() => currentField.value?.type === 'number' || current
 const hasOptions = computed(() => currentField.value?.type === 'select' || currentField.value?.type === 'multiSelect');
 const hasPlaceholder = computed(() => !['switch', 'user', 'department'].includes(currentField.value?.type || ''));
 const optionSelect = computed(() => (currentField.value?.options || []).map((option) => ({ label: option.label || option.value, value: option.value })));
+const previewPerson = { userId: 1, departmentId: 1 };
+const previewInstance = { id: 0, no: '', status: 0, round: 1, userId: 1, subjectUserId: 0 };
 const previewFields = computed(() => {
   if (previewAccess.value === 'hidden') return [];
-  return fields.value.map((field) => ({ ...field }));
+  const hidden = previewHidden.value;
+  return fields.value.filter((field) => !hidden.has(field.key)).map((field) => ({ ...field }));
 });
-/** 预览用的值来自设计期的默认值，随属性面板变化即时刷新。 */
+/** 预览用的值来自设计期的默认值，随属性面板变化即时刷新；计算字段按表达式预演。 */
 const previewValues = computed<Record<string, unknown>>(() => {
   const map: Record<string, unknown> = {};
   fields.value.forEach((field) => {
@@ -291,7 +318,37 @@ const previewValues = computed<Record<string, unknown>>(() => {
     else if (field.type === 'number' || field.type === 'amount') map[field.key] = field.numberDefault;
     else map[field.key] = field.textDefault;
   });
+  const scope: Record<string, unknown> = {
+    ...map,
+    applicant: previewPerson,
+    initiator: previewPerson,
+    instance: previewInstance,
+  };
+  fields.value.forEach((field) => {
+    if (!field.compute?.trim() || !field.key.trim()) return;
+    const value = evalExpr(field.compute, scope);
+    if (value !== undefined) {
+      map[field.key] = value;
+      scope[field.key] = value;
+    }
+  });
   return map;
+});
+/** 设计期预览的显隐判定：与后端同口径，表达式求值为 false 时隐藏。 */
+const previewHidden = computed(() => {
+  const hidden = new Set<string>();
+  const scope = {
+    ...previewValues.value,
+    applicant: previewPerson,
+    initiator: previewPerson,
+    instance: previewInstance,
+  };
+  fields.value.forEach((field) => {
+    if (!field.visible?.trim() || !field.key.trim()) return;
+    const value = evalExpr(field.visible, scope);
+    if (value !== undefined && !truthy(value)) hidden.add(field.key);
+  });
+  return hidden;
 });
 const firstError = computed(() => {
   for (const field of fields.value) {
@@ -343,6 +400,9 @@ function readFields(schema: string): DraftField[] {
         maxLength: raw.maxLength || 0,
         min: raw.min,
         max: raw.max,
+        compute: raw.compute || '',
+        visible: raw.visible || '',
+        requiredWhen: raw.requiredWhen || '',
         options: (raw.options || []).map((option) => ({ label: option.label || option.value || '', value: option.value || '' })),
         ...defaultOf(raw, type),
       } as DraftField;
@@ -372,6 +432,9 @@ function schemaText(pretty = false) {
       }
       const fallback = defaultJson(field);
       if (fallback !== undefined) item.default = fallback;
+      if (field.compute?.trim() && computeSupported(field)) item.compute = field.compute.trim();
+      if (field.visible?.trim()) item.visible = field.visible.trim();
+      if (field.requiredWhen?.trim()) item.requiredWhen = field.requiredWhen.trim();
       return item;
     });
   return JSON.stringify({ fields: list }, null, pretty ? 2 : 0);
@@ -389,6 +452,9 @@ function isNumberField(field: DraftField) {
 }
 function hasOptionField(field: DraftField) {
   return field.type === 'select' || field.type === 'multiSelect';
+}
+function computeSupported(field: DraftField) {
+  return ['number', 'amount', 'text', 'textarea', 'date'].includes(field.type);
 }
 function defaultJson(field: DraftField) {
   if (!defaultSupported(field)) return undefined;
@@ -458,6 +524,9 @@ function newField(type: FieldType): DraftField {
     textDefault: '',
     numberDefault: undefined,
     boolDefault: false,
+    compute: '',
+    visible: '',
+    requiredWhen: '',
   };
 }
 
@@ -674,6 +743,8 @@ onMounted(load);
 .json { margin: 0; font-size: 12px; max-height: 240px; overflow: auto; white-space: pre-wrap; word-break: break-all; }
 
 .preview-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.expr-help { display: flex; flex-direction: column; gap: 4px; padding-left: 96px; }
+.expr-help .tip { margin-left: 0; line-height: 1.5; }
 .preview-pc { border: 1px dashed var(--td-component-border); border-radius: 6px; padding: 12px; }
 
 .preview-h5 { display: flex; justify-content: center; padding: 8px 0; }

@@ -2,6 +2,7 @@
  * 表单字段的类型契约与设计期校验。
  * 与后端 FormSchema.Types 一一对应；三处（设计页、字段渲染组件、办理台）都从这里取，避免各写一套。
  */
+import { exprValidSyntax } from './exprEval';
 
 /** 10 种字段类型。旧结构没有 type 时按 text。 */
 export type FieldType = 'text' | 'textarea' | 'number' | 'amount' | 'date' | 'select' | 'multiSelect' | 'user' | 'department' | 'switch';
@@ -24,6 +25,16 @@ export interface DesignField {
   min?: number;
   max?: number;
   options: FieldOption[];
+  /** 计算表达式（第 22 轮）。服务端求值并回填；前端只做预演。 */
+  compute?: string;
+  /** 计算结果类型。缺省按字段类型。 */
+  computeType?: string;
+  /** 显隐表达式，false 时隐藏。 */
+  visible?: string;
+  /** 条件必填表达式，false 时不拦必填。 */
+  requiredWhen?: string;
+  /** 运行态才有：该字段由服务端计算得出（只读）。 */
+  computed?: boolean;
   /** 运行态才有：editable / readonly / hidden。 */
   access?: string;
   /** 运行态才有：设计期定义的默认值。 */
@@ -68,6 +79,11 @@ export function fieldError(field: DesignField): string {
     const values = options.map((option) => (option.value || '').trim()).filter(Boolean);
     if (values.length !== options.length) return `${name}：选项的提交值不能为空`;
     if (new Set(values).size !== values.length) return `${name}：选项的提交值不能重复`;
+  }
+  if (field.compute?.trim() && !['number', 'amount', 'text', 'textarea', 'date'].includes(field.type || 'text'))
+    return `${name}：该类型不支持计算表达式`;
+  for (const [label, expr] of [['计算表达式', field.compute], ['显隐表达式', field.visible], ['必填表达式', field.requiredWhen]] as const) {
+    if (expr?.trim() && !exprValidSyntax(expr)) return `${name}：${label}语法有误`;
   }
   return '';
 }

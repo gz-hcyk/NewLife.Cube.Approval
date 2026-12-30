@@ -531,3 +531,30 @@ README 与本文同步：现行权限位模型、13 张表/6 处双可见菜单�
 - `/api` 侧仍由 WebApi 包提供；MVC 包单独立项，不改变 6.16 WebApi 宿主已有能力。
 - bpmn-js 的 bpmndi 布局只保留节点坐标，不保留连线折点的手工调整（保存时按节点位置重算折点）。
 - 转换核心的 Node 冒烟脚本未入库为测试项目，只在浏览器端到端与 Round21 HTTP 用例中验证。
+
+## 第 22 轮：表达式引擎 + 计算字段 + 显隐必填联动
+
+日期：2026-12-30。本轮起表单定义具备「表达式」能力：纯表达式在服务端用 Jint 沙箱求值（无 IO、无 CLR、语句数与时长硬上限），用于**计算字段**、**显隐**、**条件必填**，为后续第 25/26 轮的流程条件与事件钩子共用同一引擎。
+
+### 引擎与数据结构
+
+1. **新增 `FormExpression`**（核心包）：`Eval(expr, scope, label)` 返回 JsonNode；`Check(expr, fieldKeys, label)` 做语法 + 白名单静态校验；`References(expr, fieldKeys)` 解析字段依赖。函数白名单 27 个（IF/AND/OR/NOT/SUM/MAX/MIN/ROUND/ABS/CEIL/FLOOR/LEN/CONCAT/LEFT/RIGHT/MID/TRIM/UPPER/LOWER/INCLUDES/EMPTY/COALESCE/NUM/STR/NOW/TODAY/DAYS）；用途上 `Math/Number/String/Boolean/Array/JSON` 与 `parseInt/parseFloat/isNaN/isFinite` 可用，**宿主对象（fetch/process/require 等）不在白名单，静态与运行期均拒**。
+   - Jint 4.19.0（`Interop.Enabled = false`，`MaxStatements(2000)`，200ms 超时），表达式用 `with (scope)` 求值，作用域是 JSON 序列化的纯数据。
+   - 数字结果整数保持整型、小数用 decimal；NaN/Infinity 转 null。
+2. **`FormFields` 新增 4 个可选属性**（无这些键的历史结构零改动）：`compute`、`computeType`、`visible`、`requiredWhen`。`FormSchema.compute` 类型白名单 number/amount/text/textarea/date；结构校验阶段检查表达式语法、白名单、字段引用存在、**计算依赖无环**（4222）。
+3. **新增 `FormRuntime`**：`FormContext`（ApplicantId / ApplicantDepartmentId / SubjectUserId / InstanceId / InstanceNo / InstanceStatus / Round）、`FormEvaluation`（Data / Hidden / NotRequired / Computed）、`Apply(schema, data, context)` 按依赖顺序回填计算字段后判定显隐与条件必填。**表单没有表达式时直接返回，不启动 Jint**，历史表单零开销。
+4. **`FieldRules` 接入**：`Views(...)` 增加带上下文的重载，返回的 `FieldView` 带 `compute/visible/requiredWhen/computed` 元数据与求值结果（隐藏字段 `access=hidden`，被条件必填释放的 `required=false`）；`ValidateStart` / `ValidateHandle` 先求值再收窄必填范围；`GuardStart` 把被显隐表达式判为隐藏的字段按「隐藏字段不可提交」拒绝；`DropComputed` 丢弃客户端提交的计算字段值——**计算字段一律服务端求值**。
+5. **运行时接线**（`ApprovalInstance`）：`Start` / `Resubmit` / `ApplyHandleData` 在归一化与合并前后两次求值（归一化会改变学生/辅导员值），计算值落库、隐藏字段拒绝提交；`StartForm` 与 `NodeFields` 传上下文，发起页与办理页拿到的是带求值结果的字段视图。
+6. **前端同口径预演**：新增 `samples/web/src/pages/approval/exprEval.ts`（函数表与后端同名单，`evaluateForm` 回填计算值并算 hidden/required）；`FormDesignView.vue` 属性面板增加「计算表达式 / 显隐表达式 / 条件必填」三个输入与函数提示，画布卡片展示「计算 / 联动」标签，预览按表达式即时演化；`RuntimeDesk.vue` 发起/办理/重提三处改为 `startValue/handleValue + startReadonly/handleReadonly + startRule/handleRule`，提交 payload 排除计算字段，必填拦截按求值后的 required 集合收窄。**最终校验仍以服务端为准。**
+
+### 测试与验证
+
+- 新增 `Approval.Tests/Round22Tests.cs` 7 个用例：表达式求值与函数/上下文、静态校验（未定义名/未白名单函数/语法错/循环依赖/不支持类型/显隐引用未定义名）、`typeof fetch` 等宿主对象被拒、死循环被语句数上限拦、计算/显隐/条件必填运行时、字段视图元数据与求值、发起端到端（计算服务端覆盖伪造值、隐藏字段拒绝提交、条件必填生效）。
+- 全量 `dotnet test` **93/93 通过**（上轮基线 86 + Round22 7）。
+- `samples/web` 的 `vue-tsc --noEmit` 与 `npm run build` 通过。
+
+### 边界与未做
+
+- 本轮只做纯表达式；HTTP/SQL 数据源、table 字段、流程条件表达式与事件钩子按方案排在 23–26 轮。
+- 前端预演只用于即时反馈，不承担安全边界；超时/递归上限只在服务端生效。
+- `NOW()/TODAY()` 在两端各自取本地时间，预演结果可能跨天漂移；落库值以服务端为准。

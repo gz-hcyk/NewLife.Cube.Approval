@@ -722,6 +722,9 @@ public static class FormSchema
                 list.Add(item);
             }
 
+            // 第 22 轮：表达式字段的静态校验。引用必须存在，依赖不能成环。
+            if (list.Any(field => !field.Compute.IsNullOrEmpty() || !field.Visible.IsNullOrEmpty() || !field.RequiredWhen.IsNullOrEmpty()))
+                CheckExpressions(list, keys);
             return list;
         }
         catch (ApprovalException)
@@ -793,7 +796,67 @@ public static class FormSchema
             }
         }
 
+        // 第 22 轮：计算字段与联动表达式（纯表达式，不含 IO）。
+        item.Compute = Text(field, "compute");
+        item.ComputeType = Text(field, "computeType");
+        item.Visible = Text(field, "visible");
+        item.RequiredWhen = Text(field, "requiredWhen");
+        if (!item.Compute.IsNullOrEmpty())
+        {
+            if (type is not ("number" or "amount" or "text" or "textarea" or "date"))
+                throw new ApprovalException(4222, "该类型不支持计算表达式：" + key);
+            var computed = NormalizeType(item.ComputeType);
+            if (computed is not null and not ("number" or "amount" or "text" or "textarea" or "date"))
+                throw new ApprovalException(4222, "计算表达式的结果类型不支持：" + key);
+            if (item.ComputeType.IsNullOrEmpty()) item.ComputeType = null;
+            else item.ComputeType = computed;
+        }
+        else if (!item.ComputeType.IsNullOrEmpty())
+        {
+            throw new ApprovalException(4222, "没有计算表达式却声明了结果类型：" + key);
+        }
+
         return item;
+    }
+
+    /// <summary>表达式校验：语法、函数/变量白名单、字段引用存在、计算依赖无环。</summary>
+    private static void CheckExpressions(List<FormField> fields, HashSet<String> keys)
+    {
+        foreach (var field in fields)
+        {
+            if (!field.Compute.IsNullOrEmpty())
+                FormExpression.Check(field.Compute, keys, $"字段「{field.Label}」的计算表达式");
+            if (!field.Visible.IsNullOrEmpty())
+                FormExpression.Check(field.Visible, keys, $"字段「{field.Label}」的显隐表达式");
+            if (!field.RequiredWhen.IsNullOrEmpty())
+                FormExpression.Check(field.RequiredWhen, keys, $"字段「{field.Label}」的必填表达式");
+        }
+
+        // 计算依赖成环直接拒绝，否则运行时反复迭代无法收敛
+        var map = fields.Where(field => !field.Compute.IsNullOrEmpty()).ToDictionary(field => field.Key, field => FormExpression.References(field.Compute, keys));
+        var visiting = new HashSet<String>(StringComparer.Ordinal);
+        var done = new HashSet<String>(StringComparer.Ordinal);
+        foreach (var key in map.Keys)
+        {
+            if (!VisitCompute(key)) throw new ApprovalException(4222, "计算字段存在循环依赖：" + key);
+        }
+
+        Boolean VisitCompute(String key)
+        {
+            if (done.Contains(key)) return true;
+            if (!visiting.Add(key)) return false;
+            if (map.TryGetValue(key, out var next))
+            {
+                foreach (var dependency in next)
+                {
+                    if (!VisitCompute(dependency)) return false;
+                }
+            }
+
+            visiting.Remove(key);
+            done.Add(key);
+            return true;
+        }
     }
 
     private static String? Text(JsonElement element, String name) =>
@@ -1041,6 +1104,18 @@ public sealed class FormField
 
     /// <summary>下拉与多选的选项。</summary>
     public List<FieldOption> Options { get; set; } = [];
+
+    /// <summary>计算表达式（第 22 轮）。服务端求值并回填，客户端提交的计算值不采信。</summary>
+    public String? Compute { get; set; }
+
+    /// <summary>计算结果类型。缺省按字段类型。</summary>
+    public String? ComputeType { get; set; }
+
+    /// <summary>显隐表达式。false 时隐藏（不拦截必填，也不可提交）。</summary>
+    public String? Visible { get; set; }
+
+    /// <summary>条件必填表达式。字段标了 required 时才参与判断，为 false 时本规则不拦。</summary>
+    public String? RequiredWhen { get; set; }
 }
 
 /// <summary>下拉选项。</summary>
