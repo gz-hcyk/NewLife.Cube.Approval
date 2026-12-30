@@ -66,3 +66,19 @@
 
 - 核心包新增依赖 `Jint` 4.19.0（及其 `Acornima`）；宿主还原包即可。
 - 本轮无表结构变更：表达式信息全部存在 `ApprovalFormVersion.Schema` JSON 内。
+
+## 未发布（第 23 轮，2026-12-30）
+
+### 新增
+
+- **工作台审批 KPI 部件**：Web 包内置三张魔方工作台 KPI 小卡（`IWidget`，`Category = "Approval"`），由 Cube `WidgetManager` 自动扫描并出现在 `/api/Admin/Index/Dashboard` 的 `kpis`：
+  - `ApprovalTodo`「审批待办」= `ApprovalTask.Inbox`，跳 `/Approval/Runtime`；
+  - `ApprovalDone`「审批已办」= `ApprovalTask.Done`，跳 `/Approval/Runtime?tab=done`；
+  - `ApprovalCc`「未读抄送」= `ApprovalTask.CcInbox`，跳 `/Approval/Runtime?tab=cc`。
+  三卡均为个人数据（不设 `AdminOnly`/`Permission`），未登录按 0 返回；口径与办理台列表同源，含有效委托代办。
+- **示例前端接入**：`samples/web` 仪表盘顶部展示三张审批 KPI 卡，点击跳办理台对应页签；办理台支持 `?tab=done|cc|drafts|search` 初始页签。
+
+### 升级注意
+
+- 无表结构变更，无新增依赖。下游宿主引用 `NewLife.Cube.Approval.Web` 后重启即可在工作台看到三张卡，可在 `/Cube/Widget` 启用/禁用或调整分组。
+- 跳转地址为 SPA 路由 `/Approval/Runtime` 形态；非 `samples/web` 的宿主若前端路由不同，可在自己的前端按 `url` 改写或忽略。

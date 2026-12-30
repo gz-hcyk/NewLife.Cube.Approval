@@ -558,3 +558,33 @@ README 与本文同步：现行权限位模型、13 张表/6 处双可见菜单�
 - 本轮只做纯表达式；HTTP/SQL 数据源、table 字段、流程条件表达式与事件钩子按方案排在 23–26 轮。
 - 前端预演只用于即时反馈，不承担安全边界；超时/递归上限只在服务端生效。
 - `NOW()/TODAY()` 在两端各自取本地时间，预演结果可能跨天漂移；落库值以服务端为准。
+
+## 第 23 轮：魔方工作台审批 KPI 部件
+
+日期：2026-12-30。在魔方工作台（`/api/Admin/Index/Dashboard`）增加审批待办、已办、未读抄送三张 KPI 小卡，并让示例前端仪表盘接入展示。
+
+### 部件实现（NewLife.Cube.Approval.Web）
+
+1. 新增 `Widgets/ApprovalKpiWidgets.cs`：
+   - `ApprovalTodoWidget`（`ApprovalTodo`，标题「审批待办」，`fa-tasks`，蓝色）——`ApprovalTask.Inbox(userId).Count`，跳 `/Approval/Runtime`；
+   - `ApprovalDoneWidget`（`ApprovalDone`，标题「审批已办」，`fa-check-square-o`，绿色）——`ApprovalTask.Done(userId).Count`，跳 `/Approval/Runtime?tab=done`；
+   - `ApprovalCcWidget`（`ApprovalCc`，标题「未读抄送」，`fa-envelope-o`，橙色）——`ApprovalTask.CcInbox(userId).Count`，跳 `/Approval/Runtime?tab=cc`。
+2. 三个部件均 `WidgetType = WidgetTypes.Kpi`、`Cols = 2`、`Sort = 10/20/30`、`Category = "Approval"`；不设 `AdminOnly`/`Permission`（个人数据，全员可见）；返回 `KpiModel { Value, Trend, Url }`。未登录或取不到 `ManageProvider.User` 时按 0 返回，不抛异常。
+3. 部件由 Cube `WidgetManager` 通过 `AssemblyX.FindAllPlugins(typeof(IWidget))` 自动发现（Web 包引用 NewLife.Cube 满足引用过滤），实例由 `Activator.CreateInstance` 创建、不经 DI，因此当前用户取 `ManageProvider.User`（`TryLogin` 从 Bearer/Cookie 解析并写入 `HttpContext.Items["CurrentUser"]`，`DataScopeMiddleware` 等已就绪）。
+4. 数字口径直接复用 `ApprovalTask.Inbox/Done/CcInbox`，与办理台列表同源，含有效委托范围内委托人的任务；租户过滤沿用实体层 `TenantInterceptor`。
+
+### 前端（samples/web）
+
+5. `DashboardView.vue`：顶部新增「审批 KPI」行，调用 `GET /api/Admin/Index/Dashboard`（`getRaw`）取 `kpis` 中 `name` 以 `Approval` 开头的三项，按部件 `color` 映射主题令牌做左侧强调色；点击经 `router.push('/entity/Approval/Runtime')` 并按 `url` 查询串传递 `tab`；接口失败静默降级不显示该行。
+6. `RuntimeDesk.vue`：支持 `?tab=done|cc|drafts|search` 初始页签，KPI 可直达对应页签；非法值回落 `inbox`。
+
+### 测试与验证
+
+- 新增 `Approval.Tests/Round23Tests.cs` 4 个用例：部件声明（三卡均为 KPI、无 AdminOnly/Permission、Category=Approval、合法配色）、`WidgetManager.Scan()` 发现三部件且未登录数据为 0、HTTP 全链路（Dashboard 三数字与 Inbox/CcInbox/Done 列表一致：发起 → 审批人待办 1 → 同意后待办 0/已办 1/抄送人未读抄送 1）、未登录 Dashboard 被拒。
+- 新测试 4/4 通过；全量 `dotnet test` 见本轮验证记录；`samples/web` 的 `npm run build`（vue-tsc + vite build）通过。
+
+### 边界与未做
+
+- 指标只覆盖待办/已办/未读抄送三项，不含超时、按流程分布等统计；`ApprovalTask` 无到期字段，不做逾期统计。
+- KPI 为实时查询（每人最多 3 条列表查询），未加缓存；数据量增大后可改 `FindCount` 并注意不要丢掉委托展开与租户过滤。
+- 跳转地址按需求方确认使用 `/Approval/Runtime` 系列（samples/web 会补 `/entity/` 前缀；其他 SPA 宿主若路由形态不同可自行调整）。

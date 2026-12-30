@@ -172,6 +172,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
+import { useRoute } from 'vue-router';
 import { MessagePlugin, type RowEventContext, type TableRowData } from 'tdesign-vue-next';
 import { getApi, postApi, type ApiEnvelope } from '@/api/http';
 import FlowChart from './FlowChart.vue';
@@ -274,7 +275,10 @@ interface SearchHit {
   status: number;
 }
 
-const tab = ref('inbox');
+// 工作台 KPI 跳转可带 ?tab=done / ?tab=cc 直接落到对应页签
+const route = useRoute();
+const TABS = ['inbox', 'cc', 'done', 'drafts', 'search'];
+const tab = ref(TABS.includes(String(route.query.tab || '')) ? String(route.query.tab) : 'inbox');
 const rows = ref<TaskRow[]>([]);
 const drafts = ref<DraftRow[]>([]);
 const loading = ref(false);

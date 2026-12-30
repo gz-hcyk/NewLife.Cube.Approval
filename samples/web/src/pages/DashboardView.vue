@@ -46,6 +46,59 @@ const logsLoading = ref(false)
 /** 审计日志总条数（KPI 用；与列表的「最近 10 条」分开取，仅取分页总数开销极小） */
 const logsTotal = ref(0)
 
+/** 审批工作台 KPI（后端 IWidget 注册，经 /api/Admin/Index/Dashboard 的 kpis 输出） */
+interface ApprovalKpi {
+  name: string
+  label: string
+  value: string
+  trend: string
+  color: string
+  url: string
+}
+const approvalKpis = ref<ApprovalKpi[]>([])
+
+async function loadApprovalKpis() {
+  try {
+    const env: any = await getRaw('/api/Admin/Index/Dashboard')
+    const list = Array.isArray(env?.data?.kpis) ? env.data.kpis : []
+    approvalKpis.value = list
+      .filter((k: any) => /^Approval/.test(String(k?.name || '')))
+      .map((k: any) => ({
+        name: String(k.name),
+        label: String(k.label || k.name),
+        value: String(k.value ?? '0'),
+        trend: String(k.trend || ''),
+        color: String(k.color || 'blue'),
+        url: String(k.url || ''),
+      }))
+  } catch {
+    approvalKpis.value = []
+  }
+}
+
+/** KPI 跳转：后端 url 形如 /Approval/Runtime?tab=done，SPA 路由要补 /entity/ 前缀 */
+function goKpi(url: string) {
+  if (!url) return
+  const [path, query] = url.split('?')
+  const parts = path.replace(/^\/+/, '').replace(/^api\//i, '').split('/').filter(Boolean).slice(0, 2)
+  if (parts.length < 2) return
+  router.push({ path: `/entity/${parts[0]}/${parts[1]}`, query: query ? Object.fromEntries(new URLSearchParams(query)) : undefined })
+}
+
+/** 后端部件 color 名 → 卡片左侧强调色（读主题令牌，不写死色值） */
+function kpiAccent(color: string): string {
+  const map: Record<string, string> = {
+    blue: '--td-brand-color',
+    green: '--td-success-color',
+    cyan: '--cube-accent-cyan',
+    orange: '--td-warning-color',
+    red: '--td-error-color',
+    purple: '--td-brand-color-6',
+    grey: '--td-text-color-placeholder',
+  }
+  return `var(${map[color] || '--td-brand-color'})`
+}
+
 function parseUrl(url?: string): { area: string; controller: string } | null {
   const u = String(url || '').trim()
   if (!u || u === '~' || u.startsWith('~/')) return null // 认证区为框架内置，无实体列表
@@ -343,7 +396,7 @@ function cellOf(row: any, key: string): string {
 onMounted(async () => {
   window.addEventListener('resize', onResize, false)
   await loadMenu()
-  await Promise.all([loadCounts(), loadLogs()])
+  await Promise.all([loadCounts(), loadLogs(), loadApprovalKpis()])
   await nextTick()
   renderCharts()
 })
@@ -359,6 +412,23 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="dash">
+    <!-- ===== 审批 KPI：来自后端注册的 IWidget（/api/Admin/Index/Dashboard 的 kpis） ===== -->
+    <t-row v-if="approvalKpis.length" :gutter="[16, 16]" class="row-container dash-approval-kpis">
+      <t-col v-for="item in approvalKpis" :key="item.name" :xs="8" :xl="4">
+        <t-card
+          :bordered="false"
+          :title="item.label"
+          class="dash-kpi"
+          :style="{ borderLeft: `4px solid ${kpiAccent(item.color)}` }"
+          hover
+          @click="goKpi(item.url)"
+        >
+          <div class="dash-kpi__value" :style="{ color: kpiAccent(item.color) }">{{ item.value }}</div>
+          <div class="dash-kpi__trend">{{ item.trend }}</div>
+        </t-card>
+      </t-col>
+    </t-row>
+
     <!-- ===== TopPanel：顶部 KPI 卡（首张品牌反色） ===== -->
     <t-row :gutter="[16, 16]">
       <t-col v-for="(item, index) in panelList" :key="item.title" :xs="6" :xl="3">
@@ -473,6 +543,24 @@ onBeforeUnmount(() => {
 }
 .row-container {
   margin-top: 16px;
+}
+
+/* ===== 审批 KPI 卡（后端 IWidget） ===== */
+.dash-kpi {
+  cursor: pointer;
+}
+.dash-kpi :deep(.t-card__title) {
+  font-size: 14px;
+  font-weight: 500;
+}
+.dash-kpi__value {
+  font-size: 32px;
+  line-height: 40px;
+  font-weight: 600;
+}
+.dash-kpi__trend {
+  font-size: 12px;
+  color: var(--td-text-color-placeholder);
 }
 
 /* ===== TopPanel KPI 卡 ===== */

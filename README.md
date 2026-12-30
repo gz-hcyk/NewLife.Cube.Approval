@@ -144,6 +144,18 @@ ApprovalProcess.Validating += (process, definition) =>
 
 多租户相关测试见 `Approval.Tests/Round11Tests.cs`：写入回填、查询隔离、跨租户办理拒绝、管理后台全量、影子兼容、菜单双可见，以及非法租户头的 400 拒绝。
 
+## 工作台 KPI 部件
+
+Web 包内置三个魔方工作台 KPI 小卡（`NewLife.Cube.Widgets.IWidget`，`Category = "Approval"`），由 Cube 的 `WidgetManager` 自动扫描，出现在 `/api/Admin/Index/Dashboard` 的 `kpis` 与 `/Cube/Widget` 部件管理页中，无需额外注册。数字按当前登录用户统计，口径与办理台列表一致（含有效委托范围内的代办任务）：
+
+| 部件名 | 标题 | 口径 | 点击跳转 |
+|--------|------|------|----------|
+| `ApprovalTodo` | 审批待办 | `ApprovalTask.Inbox`（待我处理） | `/Approval/Runtime` |
+| `ApprovalDone` | 审批已办 | `ApprovalTask.Done`（已同意/已驳回/已退回/已转办） | `/Approval/Runtime?tab=done` |
+| `ApprovalCc` | 未读抄送 | `ApprovalTask.CcInbox`（待已阅抄送） | `/Approval/Runtime?tab=cc` |
+
+三个部件都不设 `AdminOnly` 与 `Permission`（个人数据，所有登录用户可见），未登录时按 0 返回。宿主可用 Cube 自带的 `/Cube/Widget` 页启用/禁用或调整分组顺序（`Parameter` 表 `Widget.Enable` / `Widget.Group`）。`samples/web` 的仪表盘已接入并在顶部展示这三张卡，办理台支持 `?tab=done|cc` 直达对应页签。
+
 ## 可选的 TDesign 页面
 
 NuGet 包不带前端。`samples/web` 是一份完整的魔方 TDesign 壳，用来演示本仓库的宿主。只要办理台、委托页和两个设计页时，把 `samples/web/src/pages/approval/` 拷进自己的前端，并在专用控制器表登记这四行（菜单仍由后端下发，这里只做页面映射）：
