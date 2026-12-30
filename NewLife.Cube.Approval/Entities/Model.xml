@@ -56,6 +56,31 @@
         <Index Columns="TenantId,Code" Unique="True" />
       </Indexes>
     </Table>
+    <Table Name="ApprovalProcessAdmin" Description="流程管理设置。给流程配置数据范围：谁能看到哪些实例">
+      <Columns>
+        <Column Name="Id" DataType="Int32" Identity="True" PrimaryKey="True" Description="编号" />
+        <Column Name="TenantId" DataType="Int32" Description="租户" />
+        <Column Name="ProcessId" DataType="Int32" Description="流程" />
+        <Column Name="SubjectType" DataType="Int32" Description="主体类型。用户/角色/部门" Type="Approval.Data.Entities.ProcessAdminSubject" />
+        <Column Name="SubjectId" DataType="Int32" Description="主体编号。用户/角色/部门的编号" />
+        <Column Name="DataScope" DataType="Int32" Description="数据范围" Type="Approval.Data.Entities.ProcessDataScope" />
+        <Column Name="DepartmentIds" DataType="String" Length="500" Description="指定部门编号。逗号分隔，仅数据范围为指定部门时有效" />
+        <Column Name="CreateUser" DataType="String" Description="创建者" Model="False" Category="扩展" />
+        <Column Name="CreateUserID" DataType="Int32" Description="创建者" Model="False" Category="扩展" />
+        <Column Name="CreateTime" DataType="DateTime" Description="创建时间" Model="False" Category="扩展" />
+        <Column Name="CreateIP" DataType="String" Description="创建地址" Model="False" Category="扩展" />
+        <Column Name="UpdateUser" DataType="String" Description="更新者" Model="False" Category="扩展" />
+        <Column Name="UpdateUserID" DataType="Int32" Description="更新者" Model="False" Category="扩展" />
+        <Column Name="UpdateTime" DataType="DateTime" Description="更新时间" Model="False" Category="扩展" />
+        <Column Name="UpdateIP" DataType="String" Description="更新地址" Model="False" Category="扩展" />
+        <Column Name="Remark" DataType="String" Length="500" Description="说明" />
+      </Columns>
+      <Indexes>
+        <Index Columns="TenantId" />
+        <Index Columns="ProcessId" />
+        <Index Columns="SubjectType,SubjectId" />
+      </Indexes>
+    </Table>
     <Table Name="ApprovalAgentScope" Description="委托代理范围。框架 PrincipalAgent 委托在审批侧生效的流程或分类，无范围行表示全部">
       <Columns>
         <Column Name="Id" DataType="Int32" Identity="True" PrimaryKey="True" Description="编号" />

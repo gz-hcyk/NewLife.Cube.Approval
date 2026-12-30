@@ -192,3 +192,29 @@ public class DelegationCancelInput
     /// <summary>委托编号。框架 PrincipalAgent.Id。</summary>
     public Int32 Id { get; set; }
 }
+
+/// <summary>流程管理设置：给流程保存一条数据范围规则。</summary>
+public class ProcessAdminInput
+{
+    /// <summary>流程编号。</summary>
+    public Int32 ProcessId { get; set; }
+
+    /// <summary>授权主体类型。1=用户 2=角色 3=部门。</summary>
+    public Int32 SubjectType { get; set; }
+
+    /// <summary>授权主体编号。</summary>
+    public Int32 SubjectId { get; set; }
+
+    /// <summary>数据范围。1=全部 2=本部门及下属部门 3=本部门 4=仅本人 5=指定部门。</summary>
+    public Int32 DataScope { get; set; }
+
+    /// <summary>指定部门编号列表，仅数据范围为 5 时有效。</summary>
+    public List<Int32>? DepartmentIds { get; set; }
+}
+
+/// <summary>删除流程管理设置。</summary>
+public class ProcessAdminDeleteInput
+{
+    /// <summary>规则编号。</summary>
+    public Int32 Id { get; set; }
+}

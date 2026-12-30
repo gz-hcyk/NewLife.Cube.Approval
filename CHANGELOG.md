@@ -77,3 +77,17 @@
 
 首个可用版本：表单/流程发布、发起与代发起、或签/会签/依次审批、转办、撤回、重提、排他网关、成对并行、抄送已阅、加签、监控、字段权限、分类、10 类办理人规则中的 9 类（`initiator` 于 1.2.0 加入）、业务宿主事件 `ApprovalHost.InstanceChanged`。引擎拆为 `NewLife.Cube.Approval` 与 `NewLife.Cube.Approval.Web` 两个包。
 
+## 未发布（第 24 轮，2026-12-30）
+
+### 新增
+
+- **流程列表（审批管理）**：`InstanceController`（`/api/ApprovalAdmin/Instance/List`），列出所有状态的流程实例，支持按流程名称、发起人（姓名或编号）、当前办理人（姓名或编号）、发起时间范围、状态筛选并分页；行含实例编号、流程名称、标题、发起人、当前节点、当前办理人、发起时间、状态。
+- **流程管理设置（数据范围）**：新表 `ApprovalProcessAdmin`（流程 + 主体类型 用户/角色/部门 + 主体编号 + 数据范围 + 指定部门）；`ApprovalProcessAdminScope` 按规则解析可见范围，系统角色看全部，命中多条规则取并集，未配置规则的流程默认仅本人（发起人/代发人/业务主体/任务参与人含委托代办）。五档范围：全部、本部门及下属部门、本部门、仅本人、指定部门（指定部门本身不含下级）。
+- **流程管理设置接口**：`/api/ApprovalAdmin/Process/{Admins,SaveAdmin,DeleteAdmin}`；流程设计页列表增加「流程管理」入口。
+- **前端**：`samples/web` 新增流程列表页 `InstanceListView.vue`（登记 `ApprovalAdmin/Instance`）；MVC 包新增 `/ApprovalAdmin/InstanceList/Index` 页面，均调同一 JSON 接口，菜单 Admin|Tenant 双可见。
+
+### 升级注意
+
+- 新增表 `ApprovalProcessAdmin`（XCode 自动建表，带 TenantId 列，实现 `ITenantScope`）。
+- 非系统用户访问流程列表时受数据范围约束：未给流程配置规则时默认只看本人相关实例（发起/参与/委托代办）。
+- 无新增依赖。

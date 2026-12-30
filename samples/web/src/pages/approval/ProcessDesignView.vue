@@ -3,7 +3,10 @@
     <p class="hint">可增删和调整节点、连线、排他条件、办理人规则和字段权限。保存草稿和发布都走服务端校验，错误显示在编辑区。</p>
     <t-table row-key="id" :data="processes" :columns="columns" :loading="loading" hover>
       <template #op="{ row }">
-        <t-link theme="primary" @click="open(row)">设计</t-link>
+        <t-space>
+          <t-link theme="primary" @click="open(row)">设计</t-link>
+          <t-link theme="default" @click="openAdmins(row)">流程管理</t-link>
+        </t-space>
       </template>
     </t-table>
 
@@ -195,6 +198,46 @@
         </div>
       </div>
     </t-dialog>
+
+    <t-drawer v-model:visible="adminOpen" :header="`流程管理 · ${adminProcessName}`" size="720px" :footer="false" :close-btn="true">
+      <t-alert theme="info" :close="false" class="gap">
+        配置谁能在流程列表看到本流程的单据。规则按用户 / 角色 / 部门命中后取并集；未配置任何规则时，默认仅本人（发起或参与审批）可见。
+      </t-alert>
+      <t-form label-width="96px" class="admin-form">
+        <t-form-item label="授权主体">
+          <t-select v-model="adminForm.subjectType" :options="subjectTypeOptions" style="width: 120px" />
+          <t-select
+            v-model="adminForm.subjectId"
+            :options="subjectOptions"
+            filterable
+            clearable
+            placeholder="选择主体"
+            style="width: 220px; margin-left: 8px"
+          />
+        </t-form-item>
+        <t-form-item label="数据范围">
+          <t-select v-model="adminForm.dataScope" :options="scopeOptions" style="width: 220px" />
+        </t-form-item>
+        <t-form-item v-if="adminForm.dataScope === 5" label="指定部门">
+          <t-select v-model="adminForm.departmentIds" :options="deptOptions" multiple filterable placeholder="选择部门" style="width: 100%" />
+        </t-form-item>
+        <t-form-item>
+          <t-button theme="primary" :loading="adminSaving" @click="saveAdmin">添加规则</t-button>
+        </t-form-item>
+      </t-form>
+      <t-table row-key="id" :data="adminRules" :columns="adminColumns" size="small">
+        <template #subject="{ row }">
+          <span>{{ row.subjectTypeName }} · {{ row.subjectName }}</span>
+        </template>
+        <template #scope="{ row }">
+          <span>{{ row.dataScopeName }}<template v-if="row.departmentNames?.length">（{{ row.departmentNames.join('、') }}）</template></span>
+        </template>
+        <template #op="{ row }">
+          <t-link theme="danger" @click="removeAdmin(row)">删除</t-link>
+        </template>
+        <template #empty><span>尚未配置，默认仅本人可见</span></template>
+      </t-table>
+    </t-drawer>
   </t-card>
 </template>
 
@@ -920,6 +963,106 @@ async function publish() {
     fail(error);
   } finally {
     saving.value = false;
+  }
+}
+
+/* ---------------- 流程管理设置（数据范围） ---------------- */
+interface AdminRule {
+  id: number;
+  subjectType: number;
+  subjectTypeName: string;
+  subjectId: number;
+  subjectName: string;
+  dataScope: number;
+  dataScopeName: string;
+  departmentIds: number[];
+  departmentNames: string[];
+}
+
+const adminOpen = ref(false);
+const adminProcessId = ref(0);
+const adminProcessName = ref('');
+const adminRules = ref<AdminRule[]>([]);
+const adminSaving = ref(false);
+const adminForm = ref({
+  subjectType: 1,
+  subjectId: undefined as number | undefined,
+  dataScope: 4,
+  departmentIds: [] as number[],
+});
+const subjectTypeOptions = [
+  { label: '用户', value: 1 },
+  { label: '角色', value: 2 },
+  { label: '部门', value: 3 },
+];
+const scopeOptions = [
+  { label: '全部', value: 1 },
+  { label: '本部门及下属部门', value: 2 },
+  { label: '本部门', value: 3 },
+  { label: '仅本人', value: 4 },
+  { label: '指定部门', value: 5 },
+];
+const adminColumns = [
+  { colKey: 'subject', title: '授权主体', cell: 'subject' },
+  { colKey: 'scope', title: '数据范围', cell: 'scope' },
+  { colKey: 'op', title: '操作', width: 80, cell: 'op' },
+];
+const subjectOptions = computed(() => {
+  if (adminForm.value.subjectType === 1) return userOptions.value;
+  if (adminForm.value.subjectType === 2) return roleOptions.value;
+  return deptOptions.value;
+});
+async function openAdmins(row: ProcessRow) {
+  adminProcessId.value = row.id;
+  adminProcessName.value = row.name;
+  adminOpen.value = true;
+  adminForm.value = { subjectType: 1, subjectId: undefined, dataScope: 4, departmentIds: [] };
+  await loadAdmins();
+}
+async function loadAdmins() {
+  try {
+    const data = await unwrap(getApi<{ rules: AdminRule[] }>('/ApprovalAdmin/Process/Admins', { processId: adminProcessId.value }));
+    adminRules.value = data.rules || [];
+  } catch (error) {
+    MessagePlugin.error(error instanceof Error ? error.message : '加载流程管理设置失败');
+    adminRules.value = [];
+  }
+}
+async function saveAdmin() {
+  if (!adminForm.value.subjectId) {
+    MessagePlugin.warning('请选择授权主体');
+    return;
+  }
+  if (adminForm.value.dataScope === 5 && !adminForm.value.departmentIds.length) {
+    MessagePlugin.warning('请选择指定部门');
+    return;
+  }
+  adminSaving.value = true;
+  try {
+    await unwrap(postApi('/ApprovalAdmin/Process/SaveAdmin', {
+      processId: adminProcessId.value,
+      subjectType: adminForm.value.subjectType,
+      subjectId: adminForm.value.subjectId,
+      dataScope: adminForm.value.dataScope,
+      departmentIds: adminForm.value.dataScope === 5 ? adminForm.value.departmentIds : [],
+    }));
+    MessagePlugin.success('已添加规则');
+    adminForm.value.subjectId = undefined;
+    adminForm.value.departmentIds = [];
+    await loadAdmins();
+  } catch (error) {
+    MessagePlugin.error(error instanceof Error ? error.message : '保存失败');
+  } finally {
+    adminSaving.value = false;
+  }
+}
+async function removeAdmin(row: AdminRule) {
+  try {
+    await unwrap(postApi('/ApprovalAdmin/Process/DeleteAdmin', { id: row.id }));
+    MessagePlugin.success('已删除');
+    await loadAdmins();
+  } catch (error) {
+    MessagePlugin.error(error instanceof Error ? error.message : '删除失败');
   }
 }
 

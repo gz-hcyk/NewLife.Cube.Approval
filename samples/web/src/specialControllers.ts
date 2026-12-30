@@ -41,6 +41,7 @@ import FormDesignView from '@/pages/approval/FormDesignView.vue';
 import ProcessDesignView from '@/pages/approval/ProcessDesignView.vue';
 import RuntimeDesk from '@/pages/approval/RuntimeDesk.vue';
 import DelegationDesk from '@/pages/approval/DelegationDesk.vue';
+import InstanceListView from '@/pages/approval/InstanceListView.vue';
 
 export type SpecialKind = 'config' | 'db' | 'file' | 'server' | 'widget' | 'custom';
 
@@ -110,6 +111,7 @@ export const SPECIAL_CONTROLLERS: Record<string, SpecialDescriptor> = {
   /* 审批切片：运行台不是实体列表；表单/流程设计页按业务 JSON 展示，不走通用 GetPage 表单。 */
   'Approval/Runtime': { kind: 'custom', view: RuntimeDesk, note: '待办、已办、发起、同意、驳回、转办' },
   'Approval/Delegation': { kind: 'custom', view: DelegationDesk, note: '委托代理：我委托的/委托我的，新增与停用，范围按流程或分类' },
+  'ApprovalAdmin/Instance': { kind: 'custom', view: InstanceListView, note: '流程列表：全部状态实例，按流程名称/发起人/当前办理人/发起时间/状态筛选，数据范围由流程管理设置决定' },
   'ApprovalAdmin/FormDefinition': { kind: 'custom', view: FormDesignView, note: '表单字段设计，可保存并发布' },
   'ApprovalAdmin/Process': { kind: 'custom', view: ProcessDesignView, note: '流程节点、连线、办理人规则和字段权限，可保存并发布' },
 };

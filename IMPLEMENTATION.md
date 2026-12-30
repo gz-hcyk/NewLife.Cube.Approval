@@ -588,3 +588,37 @@ README 与本文同步：现行权限位模型、13 张表/6 处双可见菜单�
 - 指标只覆盖待办/已办/未读抄送三项，不含超时、按流程分布等统计；`ApprovalTask` 无到期字段，不做逾期统计。
 - KPI 为实时查询（每人最多 3 条列表查询），未加缓存；数据量增大后可改 `FindCount` 并注意不要丢掉委托展开与租户过滤。
 - 跳转地址按需求方确认使用 `/Approval/Runtime` 系列（samples/web 会补 `/entity/` 前缀；其他 SPA 宿主若路由形态不同可自行调整）。
+
+## 第 24 轮：流程列表 + 流程管理设置（数据范围）
+
+日期：2026-12-30。需求：审批管理增加流程列表，显示所有状态流程，支持按流程名称、发起人、当前办理人、发起时间范围、状态查询；权限按需求方补充为「流程定义增加流程管理设置，可按用户 / 角色 / 部门设置数据范围（本人、本部门、本部门及下属部门、全部、指定部门）」。
+
+### 数据模型
+
+1. 新表 `ApprovalProcessAdmin`（手写实体，`ITenantScope`，带 TenantId + 框架审计列）：`ProcessId`、`SubjectType`（`ProcessAdminSubject` 1 用户 2 角色 3 部门）、`SubjectId`、`DataScope`（`ProcessDataScope` 1 全部 2 本部门及下属部门 3 本部门 4 仅本人 5 指定部门）、`DepartmentIds`（逗号分隔，仅指定部门生效）。枚举追加在 `ApprovalEnums.cs`，表定义补进 `Model.xml`。
+2. 数据范围解析 `ApprovalProcessAdminScope`：`BuildListFilter(user)` 汇总当前用户可见的所有实例条件；`BuildFilter(user, processId)` 单流程版本；`Matches(user, rule)`（用户编号 / 角色编号 ∈ `GetRoleIDs()` / 部门编号）；`ScopeExpression` 按范围展开；`SelfExpression` 含实例 `UserId` / `ProxyUserId` / `SubjectUserId` 与任务参与（含有效委托代办）。系统角色（`role.IsSystem`）返回 null 表示不受限。规则语义：命中规则的流程按规则范围并集，未命中任何规则的流程默认仅本人。
+3. 部门范围按实例 `DepartmentId`（发起部门）匹配：本部门 = `DepartmentId == 用户部门`；本部门及下属 = 用户部门及全部下级（`DepartmentAndChildren` 一次读部门表在内存展开，避免递归查询）；指定部门 = 规则 `DepartmentIds` 列表（不含下级）。
+
+### Web 接口
+
+4. `InstanceController`（`/api/ApprovalAdmin/Instance`，`[Menu(15, true, Icon="list", Mode=Admin|Tenant)]`，`[ApprovalAdminArea]`）：`GET List` 参数 `processName`（流程名包含）、`initiator`（姓名关键字，匹配登录名或显示名）/ `initiatorId`、`assignee` / `assigneeId`（当前办理人：存在 `Kind=Approve & Status=Pending` 任务且办理人命中）、`start` / `end`（`StartTime`，只传日期时 end 补到 23:59:59.999）、`status`（0–6）、`pageIndex` / `pageSize`；返回行含 `instanceId/no/title/processId/processName/initiatorId/initiatorName/subjectUserId/subjectName/proxyUserId/proxyName/currentNode/currentAssignees/currentAssigneeNames/startTime/endTime/status/statusName/round/version`，扩展字段 `page{pageIndex,pageSize,totalCount,pageCount}`。查询必须带恒真条件 `_.Id > 0` 以经过表达式路径并附加租户过滤。
+5. `ProcessController` 新增 `Admins(processId)`、`SaveAdmin`、`DeleteAdmin` 三个接口（读用 Detail 位，写用 32 位），读写 `ApprovalProcessAdmin`。
+6. 菜单权限沿用菜单查看位（Detail）；测试里需先登录触发 `UseCube` 扫描再授 `PermissionFlags.All` 给测试角色。
+
+### 前端
+
+7. `samples/web/src/pages/approval/InstanceListView.vue`：五个筛选（流程名称输入、发起人姓名输入、当前办理人姓名输入、发起时间范围 `t-date-range-picker`、状态下拉）+ 表格列（实例编号/流程名称/标题/发起人/当前节点/当前办理人/发起时间/状态）+ 分页；登记 `specialControllers.ts` 的 `ApprovalAdmin/Instance`。发起人 / 当前办理人用姓名关键字而不是选人下拉，避免依赖 256 特权位与 `Candidates` 全量目录。
+8. `ProcessDesignView.vue` 列表操作列增加「流程管理」入口：抽屉内维护当前流程的规则（授权主体类型切换 用户/角色/部门、主体下拉、数据范围、指定部门多选、规则列表与删除）。
+9. MVC 包新增 `InstanceListController`（`/ApprovalAdmin/InstanceList/Index`，`[Menu(16, true, Icon="list", Mode=Admin|Tenant)]`，`[ApprovalDesignArea]`）与自包含 Razor 视图，页面 JS 带 token 调 `/api/ApprovalAdmin/Instance/List`，无外部依赖（沿用 ProcessDesign 的自包含风格）。
+
+### 测试与验证
+
+- 新增 `Approval.Tests/Round24Tests.cs` 6 个用例：默认范围（非系统仅本人 / 系统全部）、五档范围展开、角色与部门主体规则命中、HTTP 全链路五项筛选与范围约束（含路人配置全部后可见、未登录 401）、流程管理设置 CRUD、MVC 页面渲染与菜单 Admin|Tenant 双可见。
+- 全量 `dotnet test` **103/103 通过**（97 存量 + 6 新增）；`samples/web` 的 `vue-tsc --noEmit` 与 `vite build --mode release`（临时 outDir）通过。
+
+### 待注意
+
+- 新建 `ApprovalProcessAdmin` 为新增表：宿主升级后 XCode 自动建表；若宿主对审批表清单或数据权限拦截器有额外注册，需补上这张表。
+- `BuildListFilter` 中规则命中流程的规则条件会带 `ProcessId == rule.ProcessId`，未命中规则的流程用 `ProcessId.NotIn(已覆盖流程)` 限定默认仅本人。
+- `InstanceController` 在 Web 包中新增 `using TaskStatus/TaskKind` 别名，避免与 `System.Threading.Tasks.TaskStatus` 冲突。
+- 本轮启动演示后端曾占用 DLL 导致 `dotnet test` 编译锁文件；测试前需先停掉运行中的宿主进程。

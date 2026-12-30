@@ -144,6 +144,32 @@ ApprovalProcess.Validating += (process, definition) =>
 
 多租户相关测试见 `Approval.Tests/Round11Tests.cs`：写入回填、查询隔离、跨租户办理拒绝、管理后台全量、影子兼容、菜单双可见，以及非法租户头的 400 拒绝。
 
+## 流程列表与流程管理设置
+
+审批管理下新增「流程列表」菜单（控制器 `InstanceController`，接口 `GET /api/ApprovalAdmin/Instance/List`）。它列出所有状态的审批流程实例，支持以下筛选：
+
+| 筛选 | 参数 | 口径 |
+|------|------|------|
+| 流程名称 | `processName` | 实例流程名包含匹配 |
+| 发起人 | `initiator`（姓名关键字）/ `initiatorId` | 实例发起人（UserId，代发起时为代发人） |
+| 当前办理人 | `assignee`（姓名关键字）/ `assigneeId` | 实例上还有待处理审批任务、且办理人命中该用户 |
+| 发起时间 | `start` / `end` | 实例 `StartTime` 范围；只传日期时结束日按当天 23:59:59 |
+| 状态 | `status` | 0 草稿 / 1 审批中 / 2 已通过 / 3 已驳回 / 4 已取消 / 5 已终止 / 6 待补充 |
+
+列表行返回实例编号、流程名称、标题、发起人、当前节点、当前办理人姓名、发起时间、状态；按编号倒序分页（`pageIndex` / `pageSize`，返回 `page.totalCount`）。
+
+### 数据范围：流程管理设置
+
+流程定义上增加「流程管理设置」（新表 `ApprovalProcessAdmin`），每行 = 流程 + 授权主体（用户 / 角色 / 部门）+ 数据范围。流程设计页列表的「流程管理」入口可增删规则，接口：
+
+- `GET /api/ApprovalAdmin/Process/Admins?processId=` —— 读取该流程的规则
+- `POST /api/ApprovalAdmin/Process/SaveAdmin` —— 新增规则（`subjectType` 1 用户 2 角色 3 部门，`dataScope` 1 全部 2 本部门及下属部门 3 本部门 4 仅本人 5 指定部门）
+- `POST /api/ApprovalAdmin/Process/DeleteAdmin` —— 删除规则
+
+规则语义：系统角色看全部；用户 / 角色 / 部门命中多条规则取并集；**流程未配置任何规则时默认仅本人**（发起人、代发人或业务主体，以及名下有待办任务或曾办理过的参与人，含有效委托范围内的代办人）。部门范围按实例的发起部门匹配：本部门 / 本部门及下属部门 / 指定部门（指定部门本身，不含下级）。
+
+前端：`samples/web/src/pages/approval/InstanceListView.vue` 已登记为专用页 `ApprovalAdmin/Instance`；MVC 包提供 `/ApprovalAdmin/InstanceList/Index` 页面（调同一 JSON 接口）。菜单权限沿用菜单查看位（Detail）。
+
 ## 工作台 KPI 部件
 
 Web 包内置三个魔方工作台 KPI 小卡（`NewLife.Cube.Widgets.IWidget`，`Category = "Approval"`），由 Cube 的 `WidgetManager` 自动扫描，出现在 `/api/Admin/Index/Dashboard` 的 `kpis` 与 `/Cube/Widget` 部件管理页中，无需额外注册。数字按当前登录用户统计，口径与办理台列表一致（含有效委托范围内的代办任务）：
