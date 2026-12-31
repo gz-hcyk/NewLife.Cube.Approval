@@ -4,12 +4,30 @@
  */
 import { exprValidSyntax } from './exprEval';
 
-/** 10 种字段类型。旧结构没有 type 时按 text。 */
-export type FieldType = 'text' | 'textarea' | 'number' | 'amount' | 'date' | 'select' | 'multiSelect' | 'user' | 'department' | 'switch';
+/** 字段类型。旧结构没有 type 时按 text；table 是子表（明细行，第 28 轮）。 */
+export type FieldType = 'text' | 'textarea' | 'number' | 'amount' | 'date' | 'select' | 'multiSelect' | 'user' | 'department' | 'switch' | 'table';
+
+/** 子表列可用类型：9 类标量字段，不允许嵌套 table。与后端 FormSchema.ColumnTypes 一致。 */
+export const TABLE_COLUMN_TYPES: FieldType[] = ['text', 'textarea', 'number', 'amount', 'date', 'select', 'multiSelect', 'user', 'department', 'switch'];
 
 export interface FieldOption {
   label: string;
   value: string;
+}
+
+/** 子表的一列定义。与顶层字段同口径，但不支持嵌套子表与计算表达式。 */
+export interface FieldColumn {
+  key: string;
+  label: string;
+  type: FieldType;
+  required?: boolean;
+  placeholder?: string;
+  hint?: string;
+  maxLength?: number;
+  min?: number;
+  max?: number;
+  options: FieldOption[];
+  default?: unknown;
 }
 
 /** 渲染所需的最小字段定义。设计态与运行态共用这个形状。 */
@@ -39,6 +57,8 @@ export interface DesignField {
   access?: string;
   /** 运行态才有：设计期定义的默认值。 */
   default?: unknown;
+  /** 子表列（仅 type=table 使用）。 */
+  columns?: FieldColumn[];
 }
 
 /** 类型中文名。设计页下拉和列表都用它，写一处避免重复。 */
@@ -53,7 +73,25 @@ export const FIELD_TYPE_OPTIONS: { label: string; value: FieldType }[] = [
   { label: '用户', value: 'user' },
   { label: '部门', value: 'department' },
   { label: '开关', value: 'switch' },
+  { label: '子表', value: 'table' },
 ];
+
+/** 子表列类型下拉：标量 9 类，不含 table。 */
+export const TABLE_COLUMN_TYPE_OPTIONS: { label: string; value: FieldType }[] = (() => {
+  const all: { label: string; value: FieldType }[] = [
+    { label: '单行文本', value: 'text' },
+    { label: '多行文本', value: 'textarea' },
+    { label: '数字', value: 'number' },
+    { label: '金额', value: 'amount' },
+    { label: '日期', value: 'date' },
+    { label: '下拉单选', value: 'select' },
+    { label: '下拉多选', value: 'multiSelect' },
+    { label: '用户', value: 'user' },
+    { label: '部门', value: 'department' },
+    { label: '开关', value: 'switch' },
+  ];
+  return all;
+})();
 
 export function typeLabel(type?: string) {
   return FIELD_TYPE_OPTIONS.find((item) => item.value === type)?.label || type || '单行文本';
@@ -82,6 +120,23 @@ export function fieldError(field: DesignField): string {
   }
   if (field.compute?.trim() && !['number', 'amount', 'text', 'textarea', 'date'].includes(field.type || 'text'))
     return `${name}：该类型不支持计算表达式`;
+  if (field.type === 'table') {
+    const columns = field.columns || [];
+    if (!columns.length) return `${name}：子表至少要有一列`;
+    const keys = columns.map((column) => (column.key || '').trim());
+    if (keys.some((key) => !key)) return `${name}：子表列键不能为空`;
+    if (keys.some((key) => !FIELD_KEY_PATTERN.test(key))) return `${name}：子表列键只能用字母、数字和下划线，且不能以数字开头`;
+    if (new Set(keys).size !== keys.length) return `${name}：子表列键不能重复`;
+    for (const column of columns) {
+      if (column.type === 'table') return `${name}：子表列不支持嵌套子表`;
+      if ((column.type === 'select' || column.type === 'multiSelect') && !(column.options || []).length)
+        return `${name}：子表下拉列「${column.label || column.key}」至少要有一个选项`;
+      if ((column.type === 'select' || column.type === 'multiSelect') && (column.options || []).some((option) => !(option.value || '').trim()))
+        return `${name}：子表列「${column.label || column.key}」的选项提交值不能为空`;
+      if ((column.type === 'select' || column.type === 'multiSelect') && new Set((column.options || []).map((o) => o.value)).size !== (column.options || []).length)
+        return `${name}：子表列「${column.label || column.key}」的选项提交值不能重复`;
+    }
+  }
   for (const [label, expr] of [['计算表达式', field.compute], ['显隐表达式', field.visible], ['必填表达式', field.requiredWhen]] as const) {
     if (expr?.trim() && !exprValidSyntax(expr)) return `${name}：${label}语法有误`;
   }
@@ -90,5 +145,5 @@ export function fieldError(field: DesignField): string {
 
 /** 某类字段是否支持「默认值」输入。user/department/multiSelect 暂不做默认值。 */
 export function supportsDefault(type?: string) {
-  return !!type && !['user', 'department', 'multiSelect'].includes(type);
+  return !!type && !['user', 'department', 'multiSelect', 'table'].includes(type);
 }

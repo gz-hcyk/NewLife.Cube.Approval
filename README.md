@@ -284,3 +284,21 @@ npm run dev
 - 完整学籍系统。不建学籍、班级和辅导员档案。
 - 令牌表。并行汇聚看任务状态，排他选择记在审批历史的 `choose` 上。
 - 流程图上拖拽改线。设计页和办理详情里的图只读。
+
+## 表单子表（table 字段，第 28 轮）
+
+表单字段类型在原有 10 类之外新增第 11 类 **子表 `table`**（明细行）：报销多行、会议多参会人这类单据用它。
+
+```json
+{"key":"items","label":"费用明细","type":"table","required":true,"columns":[
+  {"key":"name","label":"项目","type":"text","required":true},
+  {"key":"amount","label":"金额","type":"amount","required":true},
+  {"key":"kind","label":"类型","type":"select","options":[{"label":"交通","value":"traffic"}]}
+]}
+```
+
+- **列类型**：只允许 9 类标量字段（text / textarea / number / amount / date / select / multiSelect / user / department / switch），**不允许嵌套子表**；列可配必填、选项、最大长度、数值范围与默认值。
+- **值校验**：子表值是对象数组（最多 200 行），逐行校验列必填、列类型/范围/选项；未知列报 4221 并定位到「子表名第N行」。
+- **表达式边界**：子表字段只支持外层 `visible` / `requiredWhen`，**不支持 `compute`**；子表列不进入表达式作用域。
+- **渲染**：`FormFieldInput`/`SubTableField` 按列定义渲染行内控件（只读态显示文本）；Vue 表单设计页与 MVC 表单设计页都已支持子表列配置。
+- **检索**：子表不参与关键字检索（`SearchableKeys` 只认顶层键）；行数据存 `ApprovalFormData.Data` JSON，不单独建表。

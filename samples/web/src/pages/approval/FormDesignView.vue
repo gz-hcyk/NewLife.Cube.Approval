@@ -173,7 +173,29 @@
                   <t-button size="small" variant="outline" @click="addOption">添加选项</t-button>
                 </div>
               </t-form-item>
-              <t-form-item label="默认值">
+              <t-form-item v-if="currentField.type === 'table'" label="子表列">
+                <div class="columns-editor">
+                  <div v-for="(column, ci) in currentField.columns || []" :key="ci" class="column-card">
+                    <div class="column-line">
+                      <t-input v-model="column.key" placeholder="列键，如 name" style="width: 110px" />
+                      <t-input v-model="column.label" placeholder="列名" style="width: 110px" />
+                      <t-select v-model="column.type" :options="columnTypeOptions" style="width: 100px" />
+                      <t-checkbox v-model="column.required">必填</t-checkbox>
+                      <button type="button" class="text-btn danger" @click="removeColumn(ci)">移除</button>
+                    </div>
+                    <div v-if="column.type === 'select' || column.type === 'multiSelect'" class="column-options">
+                      <div v-for="(opt, oi) in column.options" :key="oi" class="option-line">
+                        <t-input v-model="opt.label" placeholder="显示名" />
+                        <t-input v-model="opt.value" placeholder="提交值" />
+                        <button type="button" class="text-btn danger" @click="column.options.splice(oi, 1)">移除</button>
+                      </div>
+                      <t-button size="small" variant="outline" @click="addColumnOption(column)">添加选项</t-button>
+                    </div>
+                  </div>
+                  <t-button size="small" variant="outline" @click="addColumn">添加列</t-button>
+                </div>
+              </t-form-item>
+              <t-form-item v-if="currentField.type !== 'table'" label="默认值">
                 <t-input v-if="isText" v-model="currentField.textDefault" placeholder="留空表示无默认值" />
                 <t-input-number v-else-if="isNumber" v-model="currentField.numberDefault" theme="normal" placeholder="留空表示无默认值" />
                 <t-date-picker v-else-if="currentField.type === 'date'" v-model="currentField.textDefault" clearable />
@@ -217,7 +239,7 @@ import { computed, onMounted, ref } from 'vue';
 import { MessagePlugin } from 'tdesign-vue-next';
 import { getApi, postApi, type ApiEnvelope } from '@/api/http';
 import FormFieldInput from './FormFieldInput.vue';
-import { FIELD_TYPE_OPTIONS, fieldError, supportsDefault, type DesignField, type FieldType } from './formField';
+import { FIELD_TYPE_OPTIONS, TABLE_COLUMN_TYPE_OPTIONS, fieldError, supportsDefault, type DesignField, type FieldColumn, type FieldType } from './formField';
 import { evalExpr, truthy } from './exprEval';
 
 defineProps<{ area?: string; controller?: string; title?: string }>();
@@ -256,6 +278,7 @@ interface RawField {
   visible?: string;
   requiredWhen?: string;
   options?: { label?: string; value?: string }[];
+  columns?: RawField[];
 }
 
 /** 设计态字段：比运行态多存默认值的临时分区（文本/数字/布尔分开绑，避免类型串味）。 */
@@ -314,7 +337,8 @@ const previewFields = computed(() => {
 const previewValues = computed<Record<string, unknown>>(() => {
   const map: Record<string, unknown> = {};
   fields.value.forEach((field) => {
-    if (field.type === 'switch') map[field.key] = field.boolDefault;
+    if (field.type === 'table') map[field.key] = [];
+    else if (field.type === 'switch') map[field.key] = field.boolDefault;
     else if (field.type === 'number' || field.type === 'amount') map[field.key] = field.numberDefault;
     else map[field.key] = field.textDefault;
   });
@@ -404,12 +428,47 @@ function readFields(schema: string): DraftField[] {
         visible: raw.visible || '',
         requiredWhen: raw.requiredWhen || '',
         options: (raw.options || []).map((option) => ({ label: option.label || option.value || '', value: option.value || '' })),
+        columns: (raw.columns || []).map((column) => ({
+          key: column.key || '',
+          label: column.label || column.key || '',
+          type: (column.type || 'text') as FieldType,
+          required: !!column.required,
+          placeholder: column.placeholder || '',
+          hint: column.hint || '',
+          maxLength: column.maxLength || 0,
+          min: column.min,
+          max: column.max,
+          options: (column.options || []).map((option) => ({ label: option.label || option.value || '', value: option.value || '' })),
+          default: column.default,
+        })),
         ...defaultOf(raw, type),
       } as DraftField;
     });
   } catch {
     return [];
   }
+}
+
+/** 子表列转 schema：只写有意义的键，与顶层字段同口径（不含 compute/visible/requiredWhen）。 */
+function columnsJson(columns: FieldColumn[]) {
+  return columns
+    .filter((column) => column.key.trim())
+    .map((column) => {
+      const item: Record<string, unknown> = { key: column.key.trim(), label: (column.label || column.key).trim(), type: column.type || 'text' };
+      if (column.required) item.required = true;
+      if (column.placeholder?.trim()) item.placeholder = column.placeholder.trim();
+      if (column.hint?.trim()) item.hint = column.hint.trim();
+      if ((column.type === 'text' || column.type === 'textarea') && (column.maxLength ?? 0) > 0) item.maxLength = column.maxLength;
+      if (column.type === 'number' || column.type === 'amount') {
+        if (column.min != null) item.min = column.min;
+        if (column.max != null) item.max = column.max;
+      }
+      if ((column.type === 'select' || column.type === 'multiSelect') && column.options.length) {
+        item.options = column.options.filter((option) => option.value.trim()).map((option) => ({ label: (option.label || option.value).trim(), value: option.value.trim() }));
+      }
+      if (column.default !== undefined && column.default !== null && column.default !== '') item.default = column.default;
+      return item;
+    });
 }
 
 /** 设计态转 schema。只写有意义的键，保持结构紧凑、diff 可读。 */
@@ -430,6 +489,7 @@ function schemaText(pretty = false) {
       if (hasOptionField(field) && field.options.length) {
         item.options = field.options.filter((option) => option.value.trim()).map((option) => ({ label: (option.label || option.value).trim(), value: option.value.trim() }));
       }
+      if (field.type === 'table') item.columns = columnsJson(field.columns || []);
       const fallback = defaultJson(field);
       if (fallback !== undefined) item.default = fallback;
       if (field.compute?.trim() && computeSupported(field)) item.compute = field.compute.trim();
@@ -464,6 +524,7 @@ function defaultJson(field: DraftField) {
 }
 
 function previewText(field: DesignField) {
+  if (field.type === 'table') return `子表（${field.columns?.length || 0} 列）`;
   const value = previewValues.value[field.key];
   if (field.type === 'switch') return value === true ? '是' : '否';
   if (field.type === 'select') return field.options.find((option) => option.value === value)?.label || '—';
@@ -527,6 +588,7 @@ function newField(type: FieldType): DraftField {
     compute: '',
     visible: '',
     requiredWhen: '',
+    columns: [],
   };
 }
 
@@ -556,6 +618,26 @@ function duplicate(index: number) {
 function addOption() {
   if (!currentField.value) return;
   currentField.value.options.push({ label: '选项' + (currentField.value.options.length + 1), value: 'opt' + (currentField.value.options.length + 1) });
+}
+
+/** 子表列类型下拉（标量 9 类，不含 table）。 */
+const columnTypeOptions = TABLE_COLUMN_TYPE_OPTIONS;
+function addColumn() {
+  const field = currentField.value;
+  if (!field) return;
+  if (!field.columns) field.columns = [];
+  const used = new Set(field.columns.map((column) => column.key));
+  let n = field.columns.length + 1;
+  let key = `col${n}`;
+  while (used.has(key)) key = `col${++n}`;
+  field.columns.push({ key, label: '列' + field.columns.length, type: 'text', required: false, options: [] });
+}
+function removeColumn(index: number) {
+  currentField.value?.columns?.splice(index, 1);
+}
+function addColumnOption(column: FieldColumn) {
+  if (!column.options) column.options = [];
+  column.options.push({ label: '选项' + (column.options.length + 1), value: 'opt' + (column.options.length + 1) });
 }
 
 // ---------- 拖拽（原生 HTML5 DnD，仅设计画布使用） ----------
@@ -727,6 +809,10 @@ onMounted(load);
 .canvas-empty-ops { margin-top: 8px; }
 
 .options { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.columns-editor { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.column-card { border: 1px solid var(--td-component-border); border-radius: 4px; padding: 6px; display: flex; flex-direction: column; gap: 6px; }
+.column-line { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.column-options { display: flex; flex-direction: column; gap: 4px; padding-left: 8px; }
 .option-line { display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px; align-items: center; }
 .preview { pointer-events: none; }
 .preview-text { color: var(--td-text-color-primary); }

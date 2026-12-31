@@ -77,6 +77,24 @@
 
 首个可用版本：表单/流程发布、发起与代发起、或签/会签/依次审批、转办、撤回、重提、排他网关、成对并行、抄送已阅、加签、监控、字段权限、分类、10 类办理人规则中的 9 类（`initiator` 于 1.2.0 加入）、业务宿主事件 `ApprovalHost.InstanceChanged`。引擎拆为 `NewLife.Cube.Approval` 与 `NewLife.Cube.Approval.Web` 两个包。
 
+## 未发布（第 28 轮，2026-12-31）
+
+### 新增
+
+- **表单子表 `table` 字段**：表单字段类型新增 `table`（明细行），字段 schema 新增 `columns` 列定义。列只允许 9 类标量字段（text/textarea/number/amount/date/select/multiSelect/user/department/switch），不允许嵌套子表；列本身可配必填、选项、最大长度、数值范围与默认值。
+- **值校验**：子表值必须是对象数组（最多 200 行）；逐行校验列必填、列类型/范围/选项，未知列按 4221 拒绝并定位到「子表名第N行」。
+- **字段视图契约**：`FieldView` 新增 `columns`（列定义，含类型、选项、默认值）；`FieldView` 与前端 `DesignField` 同步支持 `columns`。
+- **表达式边界**：子表字段只支持外层 `visible`/`requiredWhen`，不支持 `compute`（结构校验 4222 拒绝）；子表列不进入 `FormSchema.Keys`，不参与表达式引用作用域。
+- **前端运行态**：新增 `SubTableField.vue`（行内增删、按列类型渲染控件：文本/数字/金额/日期/下拉/多选/用户/部门/开关、只读态文本展示）；`FormFieldInput` 新增 `table` 分支；`RuntimeDesk` 的字段归一化透传 `columns`，必填拦截按空数组判定。
+- **前端设计器（Vue）**：`FormDesignView` 字段类型新增「子表」；属性面板新增子表列编辑（列键/列名/类型/必填/下拉选项增删）；`readFields`/`schemaText`/预览支持 columns 往返与展示。
+- **MVC 表单设计页（Razor）**：`FormDesign/Index.cshtml` 新增「子表」磁贴；属性面板新增子表列编辑（列键/列名/类型/必填/选项）；`schemaText` 写 columns；预览显示「子表（N 列）」。
+
+### 升级注意
+
+- 无表结构变更、无新增依赖；`FormSchema.Types` 新增 `table`，旧表单结构零改动。
+- 历史「10 类字段」的说法更新为「11 类（含子表）」；子表列限定 9 类标量字段。
+- 宿主前端若自己渲染 `FormFieldInput`/字段类型下拉，需同步 `table` 与 `columns` 契约；不渲染则子表值仍可经 API 正常读写。
+
 ## 未发布（第 27 轮，2026-12-31）
 
 ### 新增

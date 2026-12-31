@@ -60,6 +60,20 @@ public static class FieldRules
                 Compute = field.Compute,
                 Visible = field.Visible,
                 RequiredWhen = field.RequiredWhen,
+                Columns = field.Columns.Select(column => new FieldView
+                {
+                    Key = column.Key,
+                    Label = column.Label,
+                    Type = column.Type,
+                    Required = column.Required,
+                    Placeholder = column.Placeholder,
+                    Hint = column.Hint,
+                    MaxLength = column.MaxLength,
+                    Min = column.Min,
+                    Max = column.Max,
+                    Options = column.Options.Select(option => new OptionView { Label = option.Label, Value = option.Value }).ToList(),
+                    Default = column.Default != null ? JsonNode.Parse(column.Default) : null,
+                }).ToList(),
             };
 
             if (field.Default != null) view.Default = JsonNode.Parse(field.Default);
@@ -287,6 +301,9 @@ public sealed class FieldView
 
     /// <summary>默认值。</summary>
     public JsonNode? Default { get; set; }
+
+    /// <summary>子表列（仅 type=table 时有值）。列是字段定义的子集：标量类型，不含嵌套子表。</summary>
+    public List<FieldView> Columns { get; set; } = [];
 
     /// <summary>已保存的表单值。</summary>
     public JsonNode? Value { get; set; }

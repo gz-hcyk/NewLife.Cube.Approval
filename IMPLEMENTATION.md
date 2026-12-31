@@ -696,3 +696,41 @@ README 与本文同步：现行权限位模型、13 张表/6 处双可见菜单�
 - 待办列表排序仍以 `ReceiveTime desc, Id desc` 为准，未把逾期置顶（P2 可选优化）。
 - 流程级默认时限只存 `Definition` JSON，没有独立列/UI 字段；设计器暂只暴露节点级时限。
 - 本轮未动 `ApprovalTask.Inbox/InboxPage` 既有排序与委托合并口径。
+
+## 第 28 轮：表单子表 table 字段（明细行）
+
+日期：2026-12-31。调研（`docs/research-2026-12-workflow-form-engines.md`）把「表单缺子表（明细行）」列为表单表达力天花板缺口，本轮补齐。需求确认（用户三问）：列类型=9 类标量 + user/department；表达式=仅外层显隐/条件必填；两套设计页（Vue + MVC Razor）同步支持。
+
+### 引擎（NewLife.Cube.Approval）
+
+1. `FormSchema.Types` 新增 `table`（11 类字段）；新增 `FormSchema.ColumnTypes`（9 类标量：text/textarea/number/amount/date/select/multiSelect/user/department/switch，不含 table）。
+2. `FormField` 新增 `Columns`。`ReadField` 在 `type=table` 时读 `columns`：列缺 key、列 key 重复、列类型不在 `ColumnTypes`（含嵌套 table）、下拉列无选项、列默认值不合法、columns 为空、非子表声明 columns、子表配 `compute` 全部 4222 拒绝。`ReadColumn` 按列校验必填/选项/长度/范围/默认值，复用顶层 `ValidateValue`。
+3. `ValidateValue` 新增 table 分支：值必须是数组（最多 200 行）；每行必须是对象；逐列判必填（null / 空串 / 空数组）、逐列走 `ValidateValue`（错误消息前缀「子表名第N行：」，未知列报「包含未知列」）。
+4. `FieldRules.Views` 把 `field.Columns` 映射为 `FieldView.Columns`（列定义子集：key/label/type/required/placeholder/hint/maxLength/min/max/options/default）。
+5. `FormSchema.Keys` 只取顶层键，子表列不进入表达式引用作用域（子表 `visible` 可引用顶层字段，外部字段不能引用列）；`SearchableKeys` 只收顶层 key（子表标 search 时 `TextOf` 返回 null，不写字段值索引）。
+6. 运行时链路未改：`GuardStart`/`Merge`/`ValidateStart`/`ValidateHandle` 对 table 值按顶层字段处理（可编辑则整体替换行数组，只读/隐藏走既有判断），`FormRuntime.Apply` 不去 scope 写子表列（仅按顶层键取值）。
+
+### 前端（samples/web）
+
+7. `formField.ts`：`FieldType` 新增 `table`；新增 `FieldColumn` 接口与 `TABLE_COLUMN_TYPE_OPTIONS`（列类型下拉，9 类标量）；`FIELD_TYPE_OPTIONS` 新增「子表」；`DesignField` 新增 `columns?`；`fieldError` 覆盖子表列校验（至少一列、列键规则/重复、嵌套、下拉列选项）；`supportsDefault` 对 table 返回 false。
+8. 新增 `SubTableField.vue`：按列定义渲染行内控件（文本/数字/金额/日期/下拉/多选/用户/部门/开关），支持添加行、删除行、只读文本态；值为对象数组。
+9. `FormFieldInput.vue`：新增 `table` 分支转发 `SubTableField`。
+10. `FormDesignView.vue`：属性面板新增「子表列」编辑（列键/列名/类型/必填/下拉选项增删），`readFields`/`schemaText`/`columnsJson`/`newField`/`previewValues`/`previewText` 全链路支持 columns。
+11. `RuntimeDesk.vue`：`normalizeField` 透传 `columns`；`missingRequired` 对空数组已按必填拦截（第 25 轮既有逻辑）。
+
+### MVC 表单设计页（NewLife.Cube.Approval.Mvc）
+
+12. `FormDesign/Index.cshtml`：palette 新增「子表」；`TYPE_LABELS` 加 table，新增 `COLUMN_TYPE_LABELS`；`fieldError` 同步子表列校验；`schemaText` 输出 `columns`；属性面板新增子表列编辑（键/名/类型/必填/选项增删）；预览显示「子表（N 列）」。
+
+### 测试与验证
+
+- 新增 `Approval.Tests/Round28Tests.cs` 5 个用例：`Table_schema_check_rejects_bad_columns`、`Table_columns_are_exposed_in_views_and_excluded_from_keys`、`Table_values_validate_row_by_row`、`Table_field_round_trips_through_start`、`Table_outer_visible_and_required_when_expressions`。
+- 全量 `dotnet test` **123/123 通过**（118 存量 + 5 新增）；`samples/web` 的 `vue-tsc --noEmit` 与 `vite build --mode release` 通过；MVC Razor inline JS 用 Node 做语法检查通过。
+
+### 边界与未做
+
+- 子表不支持计算表达式与列级聚合（`SUM(明细.amount)` 这类语法未做，按需求方确认仅外层显隐/必填）。
+- 子表不参与关键字检索（`SearchableKeys` 只认顶层键）；子表行不单独建表，值存 `ApprovalFormData.Data` JSON。
+- 子表列不支持 user/department 之外的复杂类型、不支持文件/图片等未在 `FormSchema.Types` 的类型；最大 200 行（超限 4221）。
+- 子表外层显隐/必填表达式里引用顶层字段可用，但引用子表列会因列不在 `Keys` 中而报 4222（设计期提示按引用不存在处理）。
+- MVC 设计页的子表列编辑为原生 DOM 实现，仅支持基础编辑（列键/列名/类型/必填/下拉选项）；列级 placeholder/hint/maxLength/min/max 在 Vue 设计页与 schema 中支持、MVC 设计页未暴露输入框。

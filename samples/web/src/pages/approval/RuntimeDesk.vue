@@ -603,6 +603,7 @@ function normalizeField(field: Partial<FieldRule>): FieldRule {
     visible: field.visible,
     requiredWhen: field.requiredWhen,
     default: field.default,
+    columns: field.columns || [],
   };
 }
 const handleFields = computed(() => {
