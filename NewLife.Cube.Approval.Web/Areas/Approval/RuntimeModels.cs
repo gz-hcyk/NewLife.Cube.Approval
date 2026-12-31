@@ -1,3 +1,5 @@
+using Approval.Data;
+
 namespace Approval.Web.Areas.Approval;
 
 /// <summary>发起请求。本人发起不需要学生编号；代发起必须选择学生。</summary>
@@ -217,4 +219,65 @@ public class ProcessAdminDeleteInput
 {
     /// <summary>规则编号。</summary>
     public Int32 Id { get; set; }
+}
+
+/// <summary>办理台通用查询参数。各列表端点可选传入，不传时行为与旧版一致。</summary>
+/// <remarks>
+/// 流程名称、标题、发起人、发起部门、发起时间范围、当前办理人、流程状态；
+/// 文本条件一律包含匹配，用户/部门也可用编号精确指定。
+/// </remarks>
+public class RuntimeQueryInput
+{
+    /// <summary>流程编号。</summary>
+    public Int32? ProcessId { get; set; }
+
+    /// <summary>流程名称关键字。</summary>
+    public String? ProcessName { get; set; }
+
+    /// <summary>标题关键字。</summary>
+    public String? Title { get; set; }
+
+    /// <summary>发起人编号。</summary>
+    public Int32? InitiatorId { get; set; }
+
+    /// <summary>发起人姓名关键字。</summary>
+    public String? Initiator { get; set; }
+
+    /// <summary>发起部门编号。</summary>
+    public Int32? DepartmentId { get; set; }
+
+    /// <summary>发起部门名称关键字。</summary>
+    public String? Department { get; set; }
+
+    /// <summary>发起时间起（含）。</summary>
+    public DateTime? Start { get; set; }
+
+    /// <summary>发起时间止（含）。只给日期时按当天结束。</summary>
+    public DateTime? End { get; set; }
+
+    /// <summary>流程状态（InstanceStatus）。</summary>
+    public Int32? Status { get; set; }
+
+    /// <summary>当前办理人编号。</summary>
+    public Int32? AssigneeId { get; set; }
+
+    /// <summary>当前办理人姓名关键字。</summary>
+    public String? Assignee { get; set; }
+
+    /// <summary>转为查询对象。</summary>
+    public ApprovalQuery ToQuery() => new()
+    {
+        ProcessId = ProcessId,
+        ProcessName = ProcessName,
+        Title = Title,
+        InitiatorId = InitiatorId,
+        Initiator = Initiator,
+        DepartmentId = DepartmentId,
+        Department = Department,
+        Start = Start,
+        End = End,
+        Status = Status,
+        AssigneeId = AssigneeId,
+        Assignee = Assignee,
+    };
 }

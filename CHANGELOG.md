@@ -77,6 +77,21 @@
 
 首个可用版本：表单/流程发布、发起与代发起、或签/会签/依次审批、转办、撤回、重提、排他网关、成对并行、抄送已阅、加签、监控、字段权限、分类、10 类办理人规则中的 9 类（`initiator` 于 1.2.0 加入）、业务宿主事件 `ApprovalHost.InstanceChanged`。引擎拆为 `NewLife.Cube.Approval` 与 `NewLife.Cube.Approval.Web` 两个包。
 
+## 未发布（第 26 轮，2026-12-31）
+
+### 新增
+
+- **办理页通用查询栏**：`/api/Approval/Runtime/{Inbox,Done,Cc,Drafts}` 接受统一查询条件——流程（`processId`/`processName`）、标题（`title`）、发起人（`initiatorId`/`initiator`）、发起部门（`departmentId`/`department`）、发起时间范围（`start`/`end`）、当前办理人（`assigneeId`/`assignee`）、流程状态（`status`）；与 `pageIndex`/`pageSize` 并用，不传时行为与旧版一致。条件只过滤，不扩大本人与有效委托的可见底集。
+- **查询模型与分页重载**：核心包新增 `ApprovalQuery`；`ApprovalTask.InboxPage/DonePage/CcInboxPage` 增加带 `ApprovalQuery` 的重载，`Drafts` 端点支持条件过滤与 `page` 块。
+- **行数据扩充**：任务行新增 `processId/processName/initiatorId/initiatorName/departmentId/departmentName/startTime/instanceStatus/instanceStatusName`；草稿行新增 `processName/departmentName/startTime/currentNode` 并分页返回。
+- **前端**：`samples/web` 的 `RuntimeDesk.vue` 四个页签（待办/抄送/已办/草稿）共用查询栏（流程、标题、发起人、发起部门、发起时间范围、当前办理人、流程状态 + 查询/重置）；待办/草稿列表增加「流程 / 发起时间 / 状态」列；「检索」页签保留自己的事由检索栏。
+
+### 升级注意
+
+- 无表结构变更、无新增依赖。
+- `Drafts` 端点改为返回 `page` 块且默认每页 20 条（旧版全量返回）；`data` 仍是数组。
+- 查询条件只收窄结果，不改变待办/已办/抄送/草稿的可见性边界。
+
 ## 未发布（第 25 轮，2026-12-30）
 
 ### 新增

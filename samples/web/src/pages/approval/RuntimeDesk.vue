@@ -14,6 +14,63 @@
       <t-input v-model="keyword" placeholder="按事由检索，例如回家" />
       <t-button theme="primary" @click="runSearch()">检索</t-button>
     </div>
+    <!-- 通用查询栏：待办 / 抄送 / 已办 / 草稿 四个页签共用；检索页签有自己的事由栏 -->
+    <t-form
+      v-if="tab !== 'search'"
+      class="query-bar"
+      layout="inline"
+      :data="query"
+      @submit="onQuerySearch"
+    >
+      <t-form-item label="流程">
+        <t-select
+          v-model="query.processId"
+          :options="processOptions"
+          filterable
+          clearable
+          placeholder="全部流程"
+          style="width: 160px"
+        />
+      </t-form-item>
+      <t-form-item label="标题">
+        <t-input v-model="query.title" clearable placeholder="按标题查询" style="width: 150px" @enter="onQuerySearch" />
+      </t-form-item>
+      <t-form-item label="发起人">
+        <t-input v-model="query.initiator" clearable placeholder="姓名或登录名" style="width: 130px" @enter="onQuerySearch" />
+      </t-form-item>
+      <t-form-item label="发起部门">
+        <t-select
+          v-model="query.departmentId"
+          :options="deptSelectOptions"
+          filterable
+          clearable
+          placeholder="全部部门"
+          style="width: 150px"
+        />
+      </t-form-item>
+      <t-form-item label="发起时间">
+        <t-date-range-picker
+          v-model="query.startRange"
+          enable-time-picker
+          allow-input
+          clearable
+          placeholder="开始 ~ 结束"
+          style="width: 320px"
+        />
+      </t-form-item>
+      <t-form-item label="当前办理人">
+        <t-input v-model="query.assignee" clearable placeholder="姓名或登录名" style="width: 130px" @enter="onQuerySearch" />
+      </t-form-item>
+      <t-form-item label="流程状态">
+        <t-select v-model="query.status" :options="queryStatusOptions" clearable placeholder="全部状态" style="width: 120px" />
+      </t-form-item>
+      <t-form-item>
+        <t-space>
+          <t-button theme="primary" type="submit" :loading="loading">查询</t-button>
+          <t-button theme="default" @click="onQueryReset">重置</t-button>
+        </t-space>
+      </t-form-item>
+    </t-form>
     <t-table
       v-if="tab === 'search'"
       row-key="instanceId"
@@ -32,8 +89,8 @@
       :data="displayRows"
       :columns="tab === 'drafts' ? draftColumns : columns"
       :loading="loading"
-      :pagination="tab === 'drafts' ? undefined : pagination"
-      :disable-data-page="tab !== 'drafts'"
+      :pagination="pagination"
+      disable-data-page
       hover
       @page-change="onPageChange"
       @row-click="onRow"
@@ -245,6 +302,15 @@ interface TaskRow {
   title: string;
   kind: number;
   createTime?: string;
+  processId?: number;
+  processName?: string;
+  initiatorId?: number;
+  initiatorName?: string;
+  departmentId?: number;
+  departmentName?: string;
+  startTime?: string;
+  instanceStatus?: number;
+  instanceStatusName?: string;
 }
 interface HistoryRow {
   action: string;
@@ -302,6 +368,16 @@ interface DraftRow {
   round: number;
   subjectName: string;
   version: number;
+  status?: number;
+  processId?: number;
+  processName?: string;
+  userId?: number;
+  userName?: string;
+  departmentId?: number;
+  departmentName?: string;
+  startTime?: string;
+  currentNode?: string;
+  currentAssigneeNames?: string;
 }
 interface Person {
   id: number;
@@ -370,6 +446,64 @@ const pagination = ref({
 });
 const departments = ref<{ id: number; name: string }[]>([]);
 const processes = ref<ProcessOption[]>([]);
+
+/** 通用查询栏条件。四个页签共用，切页签时不重置；点「查询」后生效，重置清空。 */
+const query = ref({
+  processId: undefined as number | undefined,
+  title: '',
+  initiator: '',
+  departmentId: undefined as number | undefined,
+  startRange: [] as string[],
+  assignee: '',
+  status: undefined as number | undefined,
+});
+/** 查询栏用到的流程与部门选项，首次进入时加载；部门接口失败不影响查询。 */
+async function ensureQueryLookups() {
+  if (!processes.value.length) {
+    try {
+      processes.value = (await unwrap(getApi<ProcessOption[]>('/Approval/Runtime/Processes'))) || [];
+    } catch {
+      processes.value = [];
+    }
+  }
+  if (!departments.value.length) {
+    try {
+      departments.value = (await unwrap(getApi<{ id: number; name: string }[]>('/Approval/Runtime/Departments'))) || [];
+    } catch {
+      departments.value = [];
+    }
+  }
+}
+const deptSelectOptions = computed(() => departments.value.map((d) => ({ label: d.name, value: d.id })));
+const queryStatusOptions = computed(() => {
+  const base = [
+    { label: '审批中', value: 1 },
+    { label: '已通过', value: 2 },
+    { label: '已驳回', value: 3 },
+    { label: '已取消', value: 4 },
+    { label: '已终止', value: 5 },
+    { label: '待补充', value: 6 },
+  ];
+  if (tab.value === 'drafts') return [{ label: '草稿', value: 0 }, ...base];
+  return base;
+});
+/** 把查询栏条件转成接口参数（空值不传）。 */
+function queryParams(): Record<string, unknown> {
+  const q = query.value;
+  const params: Record<string, unknown> = {};
+  if (q.processId) params.processId = q.processId;
+  if (q.title.trim()) params.title = q.title.trim();
+  if (q.initiator.trim()) params.initiator = q.initiator.trim();
+  if (q.departmentId) params.departmentId = q.departmentId;
+  if (q.assignee.trim()) params.assignee = q.assignee.trim();
+  if (q.status !== undefined && q.status !== null) params.status = q.status;
+  const range = q.startRange;
+  if (Array.isArray(range) && range.length === 2) {
+    if (range[0]) params.start = range[0];
+    if (range[1]) params.end = range[1];
+  }
+  return params;
+}
 const start = ref({
   processId: undefined as number | undefined,
   proxy: false,
@@ -380,6 +514,7 @@ const start = ref({
 
 const columns = [
   { colKey: 'title', title: '标题' },
+  { colKey: 'processName', title: '流程' },
   { colKey: 'nodeName', title: '节点' },
   { colKey: 'assigneeName', title: '办理人' },
   { colKey: 'agentText', title: '归属' },
@@ -387,8 +522,11 @@ const columns = [
 ];
 const draftColumns = [
   { colKey: 'title', title: '标题' },
+  { colKey: 'processName', title: '流程' },
   { colKey: 'subjectName', title: '业务主体' },
   { colKey: 'round', title: '轮次' },
+  { colKey: 'startTime', title: '发起时间' },
+  { colKey: 'statusText', title: '状态' },
 ];
 const searchColumns = [
   { colKey: 'title', title: '标题' },
@@ -396,7 +534,7 @@ const searchColumns = [
   { colKey: 'statusText', title: '状态' },
 ];
 const displayRows = computed(() => (tab.value === 'drafts'
-  ? drafts.value
+  ? drafts.value.map((row) => ({ ...row, statusText: row.status === 6 ? '待补充' : instanceStatus(row.status ?? 0) }))
   : rows.value.map((row) => ({
       ...row,
       // 代办的任务归属人仍是原办理人，用「代 X 办」标出来，避免误当成自己的单
@@ -575,20 +713,23 @@ async function loadList() {
   loading.value = true;
   try {
     if (!me.value) me.value = await unwrap(getApi<Person>('/Approval/Runtime/Me'));
-    if (tab.value === 'drafts') {
-      drafts.value = (await unwrap(getApi<DraftRow[]>('/Approval/Runtime/Drafts'))) || [];
-      pagination.value.total = 0;
-    } else {
-      const path = tab.value === 'done' ? '/Approval/Runtime/Done' : tab.value === 'cc' ? '/Approval/Runtime/Cc' : '/Approval/Runtime/Inbox';
-      const env = await getApi<TaskRow[]>(path, {
-        pageIndex: pagination.value.current,
-        pageSize: pagination.value.pageSize,
-      });
-      if (env.code !== 0) throw new Error(env.message || '请求失败');
-      rows.value = env.data || [];
-      const page = (env as unknown as { page?: { totalCount?: number } }).page;
-      pagination.value.total = Number(page?.totalCount ?? rows.value.length);
-    }
+    const params: Record<string, unknown> = {
+      pageIndex: pagination.value.current,
+      pageSize: pagination.value.pageSize,
+      ...queryParams(),
+    };
+    const path = tab.value === 'drafts'
+      ? '/Approval/Runtime/Drafts'
+      : tab.value === 'done'
+        ? '/Approval/Runtime/Done'
+        : tab.value === 'cc' ? '/Approval/Runtime/Cc' : '/Approval/Runtime/Inbox';
+    const env = await getApi<(TaskRow | DraftRow)[]>(path, params);
+    if (env.code !== 0) throw new Error(env.message || '请求失败');
+    const list = env.data || [];
+    const page = (env as unknown as { page?: { totalCount?: number } }).page;
+    pagination.value.total = Number(page?.totalCount ?? list.length);
+    if (tab.value === 'drafts') drafts.value = list as DraftRow[];
+    else rows.value = list as TaskRow[];
   } catch (error) {
     tell(error);
   } finally {
@@ -596,9 +737,28 @@ async function loadList() {
   }
 }
 
+function onQuerySearch() {
+  pagination.value.current = 1;
+  void loadList();
+}
+
+function onQueryReset() {
+  query.value = {
+    processId: undefined,
+    title: '',
+    initiator: '',
+    departmentId: undefined,
+    startRange: [],
+    assignee: '',
+    status: undefined,
+  };
+  pagination.value.current = 1;
+  void loadList();
+}
+
 function onTabChange() {
   pagination.value.current = 1;
-  loadList();
+  void loadList();
 }
 
 async function reloadPeople(keyword: string) {
@@ -1014,7 +1174,10 @@ async function submitResubmit() {
   }
 }
 
-onMounted(loadList);
+onMounted(async () => {
+  await ensureQueryLookups();
+  await loadList();
+});
 </script>
 
 <style scoped>
@@ -1023,6 +1186,7 @@ onMounted(loadList);
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .gap { margin-top: 12px; }
 .search-bar { display: flex; gap: 8px; margin: 12px 0; max-width: 480px; }
+.query-bar { margin: 12px 0 4px; row-gap: 8px; }
 .detail-tabs { margin-top: 16px; }
 .hint { margin: 8px 0; color: var(--td-text-color-secondary); }
 .timeline { list-style: none; margin: 8px 0 0; padding: 0 0 0 4px; }

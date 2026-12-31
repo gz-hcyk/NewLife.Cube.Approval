@@ -49,6 +49,10 @@ public partial class ApprovalTask : Entity<ApprovalTask>
     public static IList<ApprovalTask> InboxPage(Int32 userId, PageParameter? page) =>
         Page(userId, _.Kind == TaskKind.Approve & _.Status == TaskStatus.Pending, page);
 
+    /// <summary>待办分页（带通用查询条件）。条件只过滤，不扩大「本人 + 有效委托」的底集。</summary>
+    public static IList<ApprovalTask> InboxPage(Int32 userId, PageParameter? page, ApprovalQuery? query) =>
+        Page(userId, _.Kind == TaskKind.Approve & _.Status == TaskStatus.Pending, page, query);
+
     /// <summary>待办总数。口径与 <see cref="InboxPage"/> 一致，用于 KPI 小卡等只要数字的场景。</summary>
     /// <param name="userId">当前用户编号。</param>
     /// <returns>待办任务数。</returns>
@@ -61,6 +65,10 @@ public partial class ApprovalTask : Entity<ApprovalTask>
     /// <returns>当前页的抄送任务。</returns>
     public static IList<ApprovalTask> CcInboxPage(Int32 userId, PageParameter? page) =>
         Page(userId, _.Kind == TaskKind.Cc & _.Status == TaskStatus.Pending, page);
+
+    /// <summary>未读抄送分页（带通用查询条件）。</summary>
+    public static IList<ApprovalTask> CcInboxPage(Int32 userId, PageParameter? page, ApprovalQuery? query) =>
+        Page(userId, _.Kind == TaskKind.Cc & _.Status == TaskStatus.Pending, page, query);
 
     /// <summary>未读抄送总数。口径与 <see cref="CcInboxPage"/> 一致。</summary>
     /// <param name="userId">当前用户编号。</param>
@@ -75,6 +83,10 @@ public partial class ApprovalTask : Entity<ApprovalTask>
     public static IList<ApprovalTask> DonePage(Int32 userId, PageParameter? page) =>
         Page(userId, _.Kind == TaskKind.Approve & DoneStatus, page);
 
+    /// <summary>已办分页（带通用查询条件）。</summary>
+    public static IList<ApprovalTask> DonePage(Int32 userId, PageParameter? page, ApprovalQuery? query) =>
+        Page(userId, _.Kind == TaskKind.Approve & DoneStatus, page, query);
+
     /// <summary>已办总数。口径与 <see cref="DonePage"/> 一致。</summary>
     /// <param name="userId">当前用户编号。</param>
     /// <returns>已办任务数。</returns>
@@ -85,8 +97,8 @@ public partial class ApprovalTask : Entity<ApprovalTask>
     private static Expression DoneStatus =>
         _.Status == TaskStatus.Agreed | _.Status == TaskStatus.Rejected | _.Status == TaskStatus.Returned | _.Status == TaskStatus.Transferred;
 
-    /// <summary>待办 / 抄送 / 已办共用的合并分页实现。排序与分页口径对三者一致。</summary>
-    private static IList<ApprovalTask> Page(Int32 userId, Expression exp, PageParameter? page)
+    /// <summary>待办 / 抄送 / 已办共用的合并分页实现。排序与分页口径对三者一致。查询条件只做过滤，不扩大底集。</summary>
+    private static IList<ApprovalTask> Page(Int32 userId, Expression exp, PageParameter? page, ApprovalQuery? query = null)
     {
         var mine = FindAll(exp & _.AssigneeId == userId);
         var delegated = Delegated(userId, exp);
@@ -95,6 +107,7 @@ public partial class ApprovalTask : Entity<ApprovalTask>
             .OrderByDescending(t => t.ReceiveTime)
             .ThenByDescending(t => t.Id)
             .ToList();
+        if (query != null && query.HasAny) all = FilterByQuery(all, query);
         if (page == null) return all;
 
         if (page.PageIndex < 1) page.PageIndex = 1;
@@ -104,6 +117,24 @@ public partial class ApprovalTask : Entity<ApprovalTask>
         var start = (page.PageIndex - 1) * page.PageSize;
         if (start >= all.Count) return [];
         return all.Skip(start).Take(page.PageSize).ToList();
+    }
+
+    /// <summary>按通用查询条件过滤任务列表。实例级条件按匹配实例编号过滤，办理人条件按任务办理人过滤。</summary>
+    private static List<ApprovalTask> FilterByQuery(List<ApprovalTask> list, ApprovalQuery query)
+    {
+        var instanceIds = query.MatchInstanceIds();
+        if (instanceIds != null)
+        {
+            if (instanceIds.Count == 0) return [];
+            list = list.Where(task => instanceIds.Contains(task.InstanceId)).ToList();
+        }
+        var assignees = query.ResolveAssigneeIds();
+        if (assignees != null)
+        {
+            if (assignees.Count == 0) return [];
+            list = list.Where(task => assignees.Contains(task.AssigneeId)).ToList();
+        }
+        return list;
     }
 
     /// <summary>待办 / 抄送 / 已办的计数，与分页实现共用同一合并口径（本人 + 委托展开）。</summary>

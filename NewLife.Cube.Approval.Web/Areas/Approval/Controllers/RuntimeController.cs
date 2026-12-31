@@ -318,18 +318,34 @@ public class RuntimeController : ControllerBaseX
         }
     }
 
-    /// <summary>当前用户撤回后的草稿，用来重新提交。</summary>
+    /// <summary>当前用户撤回后的草稿，用来重新提交。支持通用查询条件与 pageIndex/pageSize 分页。</summary>
     [DisplayName("我的草稿")]
     [HttpGet]
-    public ActionResult Drafts()
+    public ActionResult Drafts([FromQuery] RuntimeQueryInput? query = null)
     {
         try
         {
             var user = Current();
-            var list = ApprovalInstance.FindAll(ApprovalInstance._.UserId == user.ID)
-                .Where(inst => inst.Status is InstanceStatus.Draft or InstanceStatus.Supplement)
+            var exp = ApprovalInstance._.UserId == user.ID;
+            var q = query?.ToQuery();
+            var scope = q?.BuildInstanceExpression();
+            if (scope != null) exp &= scope;
+            // 草稿页只展示草稿与待补充；未显式指定状态时强制收窄，指定了其他状态则无结果
+            if (q == null || q.Status == null)
+                exp &= ApprovalInstance._.Status == InstanceStatus.Draft | ApprovalInstance._.Status == InstanceStatus.Supplement;
+            var all = ApprovalInstance.FindAll(exp, null, null, 0, 0)
+                .OrderByDescending(inst => inst.UpdateTime)
+                .ThenByDescending(inst => inst.Id)
                 .ToList();
-            return Json(0, "ok", list.Select(inst => new
+
+            // 当前办理人条件：草稿/待补充没有待处理审批任务，按「无命中」处理
+            if (q != null && q.ResolveAssigneeIds() != null) all = [];
+
+            var page = BuildPage(null);
+            page.TotalCount = all.Count;
+            var start = (page.PageIndex - 1) * page.PageSize;
+            var slice = start >= all.Count ? [] : all.Skip(start).Take(page.PageSize).ToList();
+            return Json(0, "ok", slice.Select(inst => new
             {
                 instanceId = inst.Id.ToString(),
                 title = inst.Title,
@@ -337,12 +353,19 @@ public class RuntimeController : ControllerBaseX
                 status = (Int32)inst.Status,
                 version = inst.Version,
                 processId = inst.ProcessId,
+                processName = inst.ProcessName,
                 subjectUserId = inst.SubjectUserId,
                 subjectName = UserDisplay.Name(inst.SubjectUserId),
                 proxyUserId = inst.ProxyUserId,
                 proxyName = inst.ProxyUserId > 0 ? UserDisplay.Name(inst.ProxyUserId) : null,
                 userId = inst.UserId,
-            }), null);
+                userName = UserDisplay.Name(inst.UserId),
+                departmentId = inst.DepartmentId,
+                departmentName = inst.DepartmentName,
+                startTime = inst.StartTime.Year < 1900 ? "" : inst.StartTime.ToString("yyyy-MM-dd HH:mm:ss"),
+                currentNode = inst.CurrentNodes,
+                currentAssigneeNames = "",
+            }), new { page = page.ToModel() });
         }
         catch (ApprovalException ex)
         {
@@ -473,14 +496,14 @@ public class RuntimeController : ControllerBaseX
     /// <summary>当前用户的待办。支持魔方内置分页参数 pageIndex/pageSize，未传时取默认第一页。</summary>
     [DisplayName("待办")]
     [HttpGet]
-    public ActionResult Inbox()
+    public ActionResult Inbox([FromQuery] RuntimeQueryInput? query = null)
     {
         try
         {
             var user = Current();
             var page = BuildPage(null);
-            var list = ApprovalTask.InboxPage(user.ID, page);
-            return Json(0, "ok", list.Select(t => DescribeTask(t, user.ID)), new { page = page.ToModel() });
+            var list = ApprovalTask.InboxPage(user.ID, page, query?.ToQuery());
+            return Json(0, "ok", DescribeTasks(list, user.ID), new { page = page.ToModel() });
         }
         catch (ApprovalException ex)
         {
@@ -491,14 +514,14 @@ public class RuntimeController : ControllerBaseX
     /// <summary>当前用户的已办。支持魔方内置分页参数 pageIndex/pageSize。</summary>
     [DisplayName("已办")]
     [HttpGet]
-    public ActionResult Done()
+    public ActionResult Done([FromQuery] RuntimeQueryInput? query = null)
     {
         try
         {
             var user = Current();
             var page = BuildPage(null);
-            var list = ApprovalTask.DonePage(user.ID, page);
-            return Json(0, "ok", list.Select(t => DescribeTask(t, user.ID)), new { page = page.ToModel() });
+            var list = ApprovalTask.DonePage(user.ID, page, query?.ToQuery());
+            return Json(0, "ok", DescribeTasks(list, user.ID), new { page = page.ToModel() });
         }
         catch (ApprovalException ex)
         {
@@ -509,14 +532,14 @@ public class RuntimeController : ControllerBaseX
     /// <summary>当前用户尚未阅读的抄送。支持魔方内置分页参数 pageIndex/pageSize。</summary>
     [DisplayName("抄送")]
     [HttpGet]
-    public ActionResult Cc()
+    public ActionResult Cc([FromQuery] RuntimeQueryInput? query = null)
     {
         try
         {
             var user = Current();
             var page = BuildPage(null);
-            var list = ApprovalTask.CcInboxPage(user.ID, page);
-            return Json(0, "ok", list.Select(t => DescribeTask(t, user.ID)), new { page = page.ToModel() });
+            var list = ApprovalTask.CcInboxPage(user.ID, page, query?.ToQuery());
+            return Json(0, "ok", DescribeTasks(list, user.ID), new { page = page.ToModel() });
         }
         catch (ApprovalException ex)
         {
@@ -653,6 +676,9 @@ public class RuntimeController : ControllerBaseX
     }
 
     private static Object DescribeTask(ApprovalTask t, Int32 viewerUserId)
+        => DescribeTask(t, viewerUserId, null);
+
+    private static Object DescribeTask(ApprovalTask t, Int32 viewerUserId, ApprovalInstance? inst)
     {
         var agentOf = ApprovalAgent.AgentOf(viewerUserId, t);
         return new
@@ -673,6 +699,37 @@ public class RuntimeController : ControllerBaseX
             seq = t.Seq,
             source = (Int32)t.Source,
             createTime = t.CreateTime.Year < 1900 ? "" : t.CreateTime.ToString("yyyy-MM-dd HH:mm:ss"),
+            // 通用查询栏展示与筛选需要：
+            processId = inst?.ProcessId ?? t.ProcessId,
+            processName = inst?.ProcessName,
+            initiatorId = inst?.UserId,
+            initiatorName = inst == null ? null : UserDisplay.Name(inst.UserId),
+            departmentId = inst?.DepartmentId,
+            departmentName = inst?.DepartmentName,
+            startTime = inst == null || inst.StartTime.Year < 1900 ? "" : inst.StartTime.ToString("yyyy-MM-dd HH:mm:ss"),
+            instanceStatus = inst == null ? (Int32?)null : (Int32)inst.Status,
+            instanceStatusName = inst == null ? null : InstanceStatusName(inst.Status),
         };
     }
+
+    /// <summary>批量描述任务：一次查出实例，避免逐行查询。</summary>
+    private static IList<Object> DescribeTasks(IList<ApprovalTask> tasks, Int32 viewerUserId)
+    {
+        if (tasks.Count == 0) return [];
+        var ids = tasks.Select(t => t.InstanceId).Distinct().ToList();
+        var map = ApprovalInstance.FindAll(ApprovalInstance._.Id.In(ids)).ToDictionary(inst => inst.Id);
+        return tasks.Select(t => DescribeTask(t, viewerUserId, map.TryGetValue(t.InstanceId, out var inst) ? inst : null)).ToList();
+    }
+
+    private static String InstanceStatusName(InstanceStatus status) => status switch
+    {
+        InstanceStatus.Draft => "草稿",
+        InstanceStatus.Running => "审批中",
+        InstanceStatus.Approved => "已通过",
+        InstanceStatus.Rejected => "已驳回",
+        InstanceStatus.Canceled => "已取消",
+        InstanceStatus.Terminated => "已终止",
+        InstanceStatus.Supplement => "待补充",
+        _ => status.ToString(),
+    };
 }

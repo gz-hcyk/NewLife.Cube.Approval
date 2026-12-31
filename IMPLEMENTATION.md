@@ -622,3 +622,35 @@ README 与本文同步：现行权限位模型、13 张表/6 处双可见菜单�
 - `BuildListFilter` 中规则命中流程的规则条件会带 `ProcessId == rule.ProcessId`，未命中规则的流程用 `ProcessId.NotIn(已覆盖流程)` 限定默认仅本人。
 - `InstanceController` 在 Web 包中新增 `using TaskStatus/TaskKind` 别名，避免与 `System.Threading.Tasks.TaskStatus` 冲突。
 - 本轮启动演示后端曾占用 DLL 导致 `dotnet test` 编译锁文件；测试前需先停掉运行中的宿主进程。
+
+## 第 26 轮：审批办理页通用查询栏
+
+日期：2026-12-31。需求：办理台增加通用查询栏，支持按流程、标题、发起人、发起部门、发起时间范围、当前办理人、流程状态查询。经确认：覆盖待办/抄送/已办/草稿四个页签，由后端统一过滤，当前办理人可查任意人（不扩大可见性底集）。
+
+### 查询模型（核心包）
+
+1. 新增 `ApprovalQuery`（`NewLife.Cube.Approval/ApprovalInstanceQuery.cs`）：`ProcessId/ProcessName/Title/InitiatorId/Initiator/DepartmentId/Department/Start/End/Status/AssigneeId/Assignee`。`BuildInstanceExpression()` 构造实例级条件（流程/标题/发起人/部门/时间范围/状态），`MatchInstanceIds()` 取匹配实例编号集合，`ResolveAssigneeIds()` 解析办理人编号集合，`HasInstanceFilter` / `HasAny` 判断有无条件。用户解析：有编号用编号，只给姓名时按登录名或显示名包含匹配。
+2. `ApprovalTask.InboxPage/DonePage/CcInboxPage` 增加带 `ApprovalQuery` 的重载（`Page(userId, exp, page, query)`）：先按原口径取「本人 + 有效委托」底集，再按条件过滤（实例条件转匹配编号、办理人条件按 AssigneeId），排序分页口径不变。旧重载保持不变。
+3. 无参 `FindAll()` 不过租户拦截器：`MatchInstanceIds()` 用带恒真条件的表达式查询 `ApprovalInstance.FindAll(exp, null, "Id", 0, 0)`；空结果用 `1 = 0` 恒假表达式。
+
+### Web 接口（Web 包）
+
+4. 新增 `RuntimeQueryInput`（`RuntimeModels.cs`，`ToQuery()` 转 `ApprovalQuery`）；`GET /api/Approval/Runtime/{Inbox,Done,Cc,Drafts}` 增加 `[FromQuery] RuntimeQueryInput? query = null`，与 `pageIndex`/`pageSize` 并用，不传时行为与旧版一致。
+5. `Drafts` 改造：支持条件过滤与 `page` 块（默认 20 条/页）；状态条件未指定时强制收窄为草稿+待补充（指定其他状态自然无结果）；草稿没有待处理审批任务，指定当前办理人返回空；行新增 `processName/departmentName/startTime/currentNode/currentAssigneeNames`。
+6. `DescribeTask` 增加实例信息：`processId/processName/initiatorId/initiatorName/departmentId/departmentName/startTime/instanceStatus/instanceStatusName`；新增 `DescribeTasks` 批量描述（一次查出实例，避免 N+1）。三个列表端点改用批量描述。
+
+### 前端（samples/web）
+
+7. `RuntimeDesk.vue`：待办/抄送/已办/草稿四个页签共用 `.query-bar`（流程下拉、标题、发起人、发起部门下拉、发起时间范围、当前办理人、流程状态下拉 + 查询/重置）；`queryStatusOptions` 在草稿页签多一个「草稿(0)」。查询条件 `queryParams()` 空值不传；切页签不重置、点查询回到第 1 页；`onQueryReset` 清空后重载。
+8. 表格列：待办/抄送/已办增加「流程」列；草稿列增加「流程 / 发起时间 / 状态」并按草稿/待补充显示状态文案；草稿表格改走服务端分页（`pagination` + `disable-data-page`）。`ensureQueryLookups()` 首次进入时加载流程与部门选项（失败不阻断）。「检索」页签保留原有事由检索栏。
+
+### 测试与验证
+
+- 新增 `Approval.Tests/Round26Tests.cs` 3 个用例：`Query_expression_builds_only_when_conditions_present`（条件构造与空条件返回 null）、`Inbox_and_done_filter_by_query_conditions`（流程/名称/标题/发起人姓名与编号/部门编号与名称/时间范围/状态/当前办理人，且不相干人查不到）、`Runtime_lists_accept_query_over_http`（HTTP 五端点带查询参数与不带参数对照，含撤回成草稿后的草稿查询与草稿指定办理人返回空）。
+- 全量 `dotnet test` **112/112 通过**（上轮 109 + 3）；`samples/web` 的 `vue-tsc --noEmit` 与 `vite build --mode release`（临时 outDir）通过。
+
+### 待注意
+
+- 查询栏条件只做收窄过滤，不扩大可见性底集：待办/已办/抄送仍以「本人 + 有效委托」为底，草稿仍以本人发起的草稿/待补充为底。
+- 测试环境偶发 SQLite `attempt to write a readonly database`（第 16 轮已知瞬时窗口），单跑即过，非本轮代码问题。
+- 并行会话（第 25 轮）对 `RuntimeController` 的 `BuildPage`/`BuildPage.ToModel` 与 `ApprovalTask.Biz` 分页实现已合入，本轮在其上扩展，未改动既有分页方法签名。

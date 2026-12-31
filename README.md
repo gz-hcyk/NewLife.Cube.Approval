@@ -144,6 +144,27 @@ ApprovalProcess.Validating += (process, definition) =>
 
 多租户相关测试见 `Approval.Tests/Round11Tests.cs`：写入回填、查询隔离、跨租户办理拒绝、管理后台全量、影子兼容、菜单双可见，以及非法租户头的 400 拒绝。
 
+## 办理页通用查询栏
+
+办理台（`samples/web` 的 `RuntimeDesk.vue`，`/Approval/Runtime`）的待办 / 抄送 / 已办 / 草稿四个页签共用一条查询栏，条件由后端过滤（不是前端本地过滤）：
+
+| 条件 | 参数 | 口径 |
+|------|------|------|
+| 流程 | `processId` / `processName` | 实例 ProcessId 或流程名包含匹配 |
+| 标题 | `title` | 实例标题包含匹配 |
+| 发起人 | `initiatorId` / `initiator` | 发起人编号，或姓名/登录名关键字 |
+| 发起部门 | `departmentId` / `department` | 实例 DepartmentId，或部门名包含匹配 |
+| 发起时间 | `start` / `end` | 实例 `StartTime` 范围；只传日期时结束日按当天 23:59:59 |
+| 当前办理人 | `assigneeId` / `assignee` | 任务办理人编号，或姓名/登录名关键字 |
+| 流程状态 | `status` | 0 草稿 / 1 审批中 / 2 已通过 / 3 已驳回 / 4 已取消 / 5 已终止 / 6 待补充 |
+
+四个端点 `GET /api/Approval/Runtime/{Inbox,Done,Cc,Drafts}` 都接受上述查询参数（与分页参数 `pageIndex`/`pageSize` 并用）；不传时行为与旧版一致。条件只过滤，不扩大「本人 + 有效委托」的可见底集：
+
+- 待办/已办/抄送：先取本人与有效委托范围内的任务，再按实例条件与办理人条件过滤；
+- 草稿：只查本人发起的草稿/待补充，状态条件未指定时强制收窄为草稿+待补充；草稿没有待处理审批任务，指定「当前办理人」返回空。
+
+响应行新增查询栏需要的字段：`processId/processName/initiatorId/initiatorName/departmentId/departmentName/startTime/instanceStatus/instanceStatusName`（任务行），草稿行同样带 `processName/departmentName/startTime/currentNode`。新建查询条件模型为 `ApprovalQuery`（核心包），任务分页方法 `InboxPage/DonePage/CcInboxPage` 增加带 `ApprovalQuery` 的重载。
+
 ## 流程列表与流程管理设置
 
 审批管理下新增「流程列表」菜单（控制器 `InstanceController`，接口 `GET /api/ApprovalAdmin/Instance/List`）。它列出所有状态的审批流程实例，支持以下筛选：
