@@ -19,7 +19,7 @@ public class ApprovalTodoWidget : IWidget
     /// <summary>获取组件数据</summary>
     public Object GetData()
     {
-        var userId = ManageProvider.User?.ID ?? 0;
+        var userId = ManageProvider.User?.Id ?? 0;
         var count = userId > 0 ? ApprovalTask.InboxCount(userId) : 0;
         return new KpiModel
         {
@@ -37,7 +37,7 @@ public class ApprovalDoneWidget : IWidget
     /// <summary>获取组件数据</summary>
     public Object GetData()
     {
-        var userId = ManageProvider.User?.ID ?? 0;
+        var userId = ManageProvider.User?.Id ?? 0;
         var count = userId > 0 ? ApprovalTask.DoneCount(userId) : 0;
         return new KpiModel
         {
@@ -55,7 +55,7 @@ public class ApprovalCcWidget : IWidget
     /// <summary>获取组件数据</summary>
     public Object GetData()
     {
-        var userId = ManageProvider.User?.ID ?? 0;
+        var userId = ManageProvider.User?.Id ?? 0;
         var count = userId > 0 ? ApprovalTask.CcInboxCount(userId) : 0;
         return new KpiModel
         {

@@ -777,3 +777,42 @@ README 与本文同步：现行权限位模型、13 张表/6 处双可见菜单�
 - 表达式条件在 `CheckCondition` 阶段不校验字段是否存在（流程定义不随图带表单 schema）；由 `ValidateDesign` 与发布前校验按表单 schema 核对，未命中字段报 4222 或落到校验清单。
 - 表达式求值失败（运行期）不抛错，按不命中处理走默认出线；设计期语法错误在保存草稿/发布时即被 4222 拒绝。
 - MVC 设计页的 `playground`/试算未加表单值 JSON 输入（Vue 设计页已加，MVC 原本就没有试算面板）。
+## 第 30 轮：下游 Assets 回灌（接收待办 / 查询增强 / Cube 6.17）
+
+日期：2026-12-31。下游固定资产与低值易耗品系统（Assets）早前在本地实现了审批办理页的通用查询栏、列表富化、待办接收与办理状态，并打了 Cube 6.17 兼容补丁。上游第 24–28 轮已经实现了查询栏、分页、当前办理人、KPI 计数、时限与子表等；本轮只把**上游仍然缺少且与业务无关**的部分回灌，不照搬 Assets 的临时控制器与业务页面。
+
+### 引擎（NewLife.Cube.Approval）
+
+1. `ApprovalQuery` 新增 `HandlerId` / `Handler`（姓名关键字）与 `HasHandlerFilter`、`ResolveHandlerIds()`、`MatchHandlerInstanceIds()`：指定办理人匹配**任意历史任务**（含待办 / 已办 / 转办）的办理人，不要求任务仍待处理，与「当前办理人」`AssigneeId` / `Assignee` 区分。`MatchInstanceIds()` 现在合并实例级条件与指定办理人条件；无指定办理人时返回与原逻辑一致。
+2. 新增 `ApprovalInstance.Receive(taskId, operatorUserId, requestId, clientIp)`：只给本人（或有效委托范围内）的待处理审批任务追加一条 `Action=receive`、`ActionName=接收` 的 `ApprovalHistory`，不改变任务状态、不推进流程、不增加实例版本；同一任务重复接收（即使换请求号）不重复写历史。非办理人 4031、缺请求号 4001、任务已处理 4092。动作码集中在 `ApprovalHistory.ReceiveAction`。
+
+### Web 接口（NewLife.Cube.Approval.Web）
+
+3. `RuntimeModels`：`RuntimeQueryInput` 增加 `HandlerId` / `Handler`（映射到 `ApprovalQuery`）；新增 `ReceiveInput`（taskId / requestId）。
+4. `RuntimeController`：
+   - 新增 `POST /api/Approval/Runtime/Receive`，调用 `ApprovalInstance.Receive` 并返回 `Describe(inst)`。
+   - 新增私有 `QueryInstanceIds(ApprovalQuery)`：把实例条件、指定办理人（任意任务）、当前办理人（待处理审批任务）、逾期（逾期待处理审批任务）解析成实例编号集合；`Search` 与 `Drafts` 复用它，保证「检索」「草稿」与待办 / 已办 / 抄送同一筛选口径。
+   - `Search(field, keyword, query)` 增加可选 `query` 参数；在原有可见性过滤、隐藏字段脱敏之后再按 `QueryInstanceIds` 过滤，再分页。旧的两参数调用不受影响。
+   - `DescribeTask` / `DescribeTasks` / `Describe` 增加 `currentNode`、`currentAssigneeNames`（实例当前待处理审批任务）、`handleStatus`（审批中：未接收 / 办理中；终态：实例状态名）、`isReceived`；任务列表页按页批量查实例与接收历史，避免逐行查询。
+   - `Drafts` 不再单独用 `BuildInstanceExpression` + `ResolveAssigneeIds`，改用 `QueryInstanceIds` 统一过滤。
+5. `ApprovalKpiWidgets.cs`：`ManageProvider.User?.ID` → `?.Id`（3 处，Cube 6.17 的 `IUser` 改名）。
+
+### 示例前端（samples/web）
+
+6. `RuntimeDesk.vue`：查询栏加「指定办理人（含历史办理，姓名或登录名）」并放进「检索」页签；任务列表显示发起人 / 发起时间 / 当前节点 / 当前办理人 / 办理状态，未接收待办行提供「接收」按钮（调用 `Runtime/Receive` 后刷新）；`Search` 调用带上已生效的查询条件。
+
+### Cube 6.17 兼容
+
+7. 全部工程 `NewLife.Cube` 6.16.2026.1030 → 6.17.2026.1202，核心包 `NewLife.XCode` 12.3.2026.1024 → 12.4.2026.1201。除下游补丁里的 KPI 用户 Id 外，上游代码还适配了 `Department._.ID` → `Department._.Id`；`HttpRuntimeTests` 的匿名访问断言随 6.17 认证层改为 body 401（原 6.16 为 403）。
+
+### 测试与验证
+
+- 新增 `Approval.Tests/Round30Tests.cs` 4 个用例：`Receive_writes_single_history_and_does_not_advance_flow`、`Handler_filter_matches_history_not_just_current_assignee`、`Runtime_inbox_shows_current_state_and_receive_is_idempotent_over_http`、`Runtime_search_applies_runtime_query_filters_over_http`。
+- `dotnet build Approval.sln`：0 错误；`dotnet test Approval.Tests`：**134/134 通过**（123 存量 + 第 29 轮 7 个 + 本轮 4 个）；`samples/web` 的 `npm run build`（vue-tsc + vite build）通过。
+
+### 边界与未做
+
+- 不照搬下游 `ApprovalQueryController` 的旧接口（`/api/Approval/ApprovalQuery/*`）与 Options / Instances 等临时端点：上游 Round25–26 已有更完整的 `Runtime` 接口与 `ApprovalQuery`。
+- 不迁移下游业务专用的 `RuntimeDesk.vue` 改动：申请中心按钮、业务单据页签、`detailLines` 明细展示及 `metaApplicantName` 等业务字段回退。
+- 「接收」只做标记，不改待办归属、不限制办理动作、不发宿主通知；不引入任务 Receipt 列，因此无表结构变更（接收状态由 `ApprovalHistory.Action=receive` 推导）。
+- 指定办理人按任务表存在性过滤，不是索引优先后仍可能扫描历史任务；如宿主任务量大，可后续在 `ApprovalHistory` / `ApprovalTask` 增加覆盖索引或冗余字段。

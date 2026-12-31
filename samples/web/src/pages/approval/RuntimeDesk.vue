@@ -14,9 +14,8 @@
       <t-input v-model="keyword" placeholder="按事由检索，例如回家" />
       <t-button theme="primary" @click="runSearch()">检索</t-button>
     </div>
-    <!-- 通用查询栏：待办 / 抄送 / 已办 / 草稿 四个页签共用；检索页签有自己的事由栏 -->
+    <!-- 通用查询栏：待办 / 抄送 / 已办 / 草稿 / 检索 五个页签共用；检索页签另有关键字事由栏 -->
     <t-form
-      v-if="tab !== 'search'"
       class="query-bar"
       layout="inline"
       :data="query"
@@ -61,6 +60,9 @@
       <t-form-item label="当前办理人">
         <t-input v-model="query.assignee" clearable placeholder="姓名或登录名" style="width: 130px" @enter="onQuerySearch" />
       </t-form-item>
+      <t-form-item label="指定办理人">
+        <t-input v-model="query.handler" clearable placeholder="含历史办理，姓名或登录名" style="width: 190px" @enter="onQuerySearch" />
+      </t-form-item>
       <t-form-item label="流程状态">
         <t-select v-model="query.status" :options="queryStatusOptions" clearable placeholder="全部状态" style="width: 120px" />
       </t-form-item>
@@ -97,7 +99,19 @@
       hover
       @page-change="onPageChange"
       @row-click="onRow"
-    />
+    >
+      <template #handleStatus="{ row }">
+        <span>{{ row.handleStatus || '—' }}</span>
+        <t-link
+          v-if="tab === 'inbox' && row.handleStatus === '未接收'"
+          theme="primary"
+          style="margin-left: 6px"
+          @click.stop="receiveTask(row)"
+        >
+          接收
+        </t-link>
+      </template>
+    </t-table>
 
     <t-drawer v-model:visible="detailOpen" :header="detail?.title || '审批详情'" size="720px" :footer="false" :close-btn="true">
       <template v-if="detail">
@@ -328,6 +342,10 @@ interface TaskRow {
   dueTime?: string;
   isOverdue?: boolean;
   overdueRemindTime?: string;
+  currentNode?: string;
+  currentAssigneeNames?: string[];
+  handleStatus?: string;
+  isReceived?: boolean;
 }
 interface HistoryRow {
   action: string;
@@ -472,6 +490,7 @@ const query = ref({
   departmentId: undefined as number | undefined,
   startRange: [] as string[],
   assignee: '',
+  handler: '',
   status: undefined as number | undefined,
   overdue: undefined as boolean | undefined,
 });
@@ -514,6 +533,7 @@ function queryParams(): Record<string, unknown> {
   if (q.initiator.trim()) params.initiator = q.initiator.trim();
   if (q.departmentId) params.departmentId = q.departmentId;
   if (q.assignee.trim()) params.assignee = q.assignee.trim();
+  if (q.handler.trim()) params.handler = q.handler.trim();
   if (q.status !== undefined && q.status !== null) params.status = q.status;
   if (q.overdue !== undefined && q.overdue !== null) params.overdue = q.overdue;
   const range = q.startRange;
@@ -534,10 +554,13 @@ const start = ref({
 const columns = [
   { colKey: 'title', title: '标题' },
   { colKey: 'processName', title: '流程' },
-  { colKey: 'nodeName', title: '节点' },
-  { colKey: 'assigneeName', title: '办理人' },
+  { colKey: 'initiatorName', title: '发起人' },
+  { colKey: 'startTime', title: '发起时间' },
+  { colKey: 'currentNode', title: '当前节点' },
+  { colKey: 'currentAssigneeText', title: '当前办理人' },
+  { colKey: 'handleStatus', title: '办理状态' },
   { colKey: 'agentText', title: '归属' },
-  { colKey: 'statusText', title: '状态' },
+  { colKey: 'statusText', title: '任务状态' },
   { colKey: 'dueText', title: '时限' },
 ];
 const draftColumns = [
@@ -570,6 +593,9 @@ const displayRows = computed(() => (tab.value === 'drafts'
       agentText: row.agentOf && row.agentOf > 0 ? `代${row.agentOfName || row.agentOf}办` : '本人',
       statusText: taskStatus(row.status),
       dueText: dueText(row),
+      startTime: row.startTime ? row.startTime.slice(0, 16) : '',
+      currentNode: row.currentNode || '—',
+      currentAssigneeText: row.currentAssigneeNames?.length ? row.currentAssigneeNames.join('、') : '—',
     }))));
 const searchRows = computed(() => hits.value.map((hit) => ({ ...hit, statusText: instanceStatus(hit.status) })));
 const meLabel = computed(() => me.value?.displayName || me.value?.name || '');
@@ -768,9 +794,22 @@ async function loadList() {
   }
 }
 
+/** 办理人接收待办：只写接收标记，不推进流程；成功后刷新列表的办理状态。 */
+async function receiveTask(row: TaskRow) {
+  if (!row.id) return;
+  try {
+    await unwrap(postApi('/Approval/Runtime/Receive', { taskId: row.id, requestId: requestId() }));
+    MessagePlugin.success('已接收');
+    await loadList();
+  } catch (error) {
+    tell(error);
+  }
+}
+
 function onQuerySearch() {
   pagination.value.current = 1;
-  void loadList();
+  if (tab.value === 'search') void runSearch();
+  else void loadList();
 }
 
 function onQueryReset() {
@@ -781,11 +820,16 @@ function onQueryReset() {
     departmentId: undefined,
     startRange: [],
     assignee: '',
+    handler: '',
     status: undefined,
     overdue: undefined,
   };
   pagination.value.current = 1;
-  void loadList();
+  if (tab.value === 'search') {
+    if (keyword.value.trim()) void runSearch();
+  } else {
+    void loadList();
+  }
 }
 
 function onTabChange() {
@@ -879,6 +923,7 @@ async function runSearch(keepPage = false) {
       keyword: keyword.value.trim(),
       pageIndex: pagination.value.current,
       pageSize: pagination.value.pageSize,
+      ...queryParams(),
     });
     if (env.code !== 0) throw new Error(env.message || '请求失败');
     hits.value = env.data || [];

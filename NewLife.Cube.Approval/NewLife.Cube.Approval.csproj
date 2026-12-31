@@ -15,9 +15,9 @@
 
   <ItemGroup>
     <PackageReference Include="Jint" Version="4.19.0" />
-    <PackageReference Include="NewLife.XCode" Version="12.3.2026.1024" />
+    <PackageReference Include="NewLife.XCode" Version="12.4.2026.1201" />
     <!-- 委托代理复用框架内置的 NewLife.Cube.Entity.PrincipalAgent（Membership 库，Cube 启动自动建表） -->
-    <PackageReference Include="NewLife.Cube" Version="6.16.2026.1030" />
+    <PackageReference Include="NewLife.Cube" Version="6.17.2026.1202" />
   </ItemGroup>
 
   <ItemGroup>

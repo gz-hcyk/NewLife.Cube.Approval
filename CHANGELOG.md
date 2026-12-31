@@ -77,6 +77,28 @@
 
 首个可用版本：表单/流程发布、发起与代发起、或签/会签/依次审批、转办、撤回、重提、排他网关、成对并行、抄送已阅、加签、监控、字段权限、分类、10 类办理人规则中的 9 类（`initiator` 于 1.2.0 加入）、业务宿主事件 `ApprovalHost.InstanceChanged`。引擎拆为 `NewLife.Cube.Approval` 与 `NewLife.Cube.Approval.Web` 两个包。
 
+## 未发布（第 30 轮，2026-12-31，下游 Assets 回灌）
+
+从下游固定资产与低值易耗品系统（Assets）回灌的通用审批能力：接收待办、办理状态、历史办理人筛选、检索页通用查询，以及 Cube 6.17 兼容。
+
+### 新增
+
+- **接收待办**（`POST /api/Approval/Runtime/Receive`，请求体 `{ "taskId": "...", "requestId": "..." }`；引擎入口 `ApprovalInstance.Receive(taskId, operatorUserId, requestId, clientIp)`）：办理人对自己（或有效委托范围内）的待处理审批任务打「已接收」标记；只追加一条 `Action=receive`、`ActionName=接收` 的审批历史，不改变任务状态、不推进流程、不增加实例版本。同一任务重复接收幂等；非办理人 4031、任务已处理 4092。
+- **办理状态与当前节点 / 当前办理人**：`Runtime/{Inbox,Done,Cc}` 任务行新增 `handleStatus`（审批中为 `未接收` / `办理中`，终态为实例状态名）、`isReceived`、`currentNode`、`currentAssigneeNames`（实例当前待处理审批任务的办理人）。`samples/web` 办理台列表新增「发起人 / 发起时间 / 当前节点 / 当前办理人 / 办理状态」列，未接收待办可直接点「接收」。
+- **指定办理人筛选**：`ApprovalQuery` 与 `RuntimeQueryInput` 新增 `HandlerId` / `Handler`（姓名或登录名关键字），匹配任意历史任务（含已办、转办）的办理人；与只匹配当前待处理任务的 `AssigneeId` / `Assignee` 口径不同。待办 / 已办 / 抄送 / 草稿 / 检索均适用。
+- **检索页通用查询**：`GET /api/Approval/Runtime/Search` 新增可选 `RuntimeQueryInput` 查询参数（流程 / 标题 / 发起人 / 部门 / 发起时间 / 状态 / 当前办理人 / 指定办理人 / 逾期），在原有可见性过滤与隐藏字段脱敏之后过滤、再分页；旧的 `field` + `keyword` 调用不受影响。示例办理台在「检索」页签也显示通用查询栏。
+
+### 变更
+
+- **依赖升级 / Cube 6.17 兼容**：`NewLife.Cube` 6.16.2026.1030 → 6.17.2026.1202，`NewLife.XCode` 12.3.2026.1024 → 12.4.2026.1201；适配 `IUser.Id`（原 `ID`，KPI 部件 3 处）与 `Department._.Id`（原 `.ID`）。这解决了 6.17 宿主加载 `ApprovalArea` 时 `AreaBase(String)` 构造函数缺失的 `MissingMethodException`（6.17 的 `AreaBase` 为两个参数，必须重新编译引用方）。
+
+### 升级注意
+
+- 无表结构变更；`ApprovalHistory.Action` 新增动作码 `receive`（列类型不变，无须迁移）。
+- 「接收」是轻量标记，不是办理动作：不改变待办归属，不限制同意 / 驳回，不触发 `ApprovalHost.InstanceChanged`。
+- 依赖升级是破坏性的：仍引用 Cube 6.16 的宿主必须先升级到 6.17.2026.1202（XCode 12.4.2026.1201）再引用本版本。
+- `ApprovalQuery.MatchInstanceIds()` 现在会合并 `HandlerId` / `Handler` 条件；无该条件时行为不变。
+
 ## 未发布（第 29 轮，2026-12-31）
 
 ### 新增

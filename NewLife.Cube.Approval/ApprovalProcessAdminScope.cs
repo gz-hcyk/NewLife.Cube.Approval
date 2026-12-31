@@ -173,7 +173,7 @@ public static class ApprovalProcessAdminScope
         var queue = new Queue<Int32>();
         queue.Enqueue(departmentId);
         // 部门表数据量小，一次读出在内存里展开树，避免递归查询
-        var all = Department.FindAll(Department._.ID > 0);
+        var all = Department.FindAll(Department._.Id > 0);
         while (queue.Count > 0)
         {
             var cur = queue.Dequeue();

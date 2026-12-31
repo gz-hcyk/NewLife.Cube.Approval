@@ -12,6 +12,8 @@
 | `NewLife.Cube.Approval.Web` | 1.3.0 | 区域、菜单、办理/设计控制器，以及 `AddApproval` / `UseApproval`。依赖上一行 |
 | `NewLife.Cube.Approval.Mvc` | 1.3.0 | MVC 页面包（Razor）：拖拽式表单设计页与基于 bpmn-js 的流程定义界面，静态资源内嵌，调用 WebApi 包既有设计接口 |
 
+当前依赖 `NewLife.Cube` 6.17.2026.1202，核心包另依赖 `NewLife.XCode` 12.4.2026.1201。Cube 6.17 的 `AreaBase` 构造函数为两个参数，引用方必须用 6.17 重新编译，不能只升级宿主。
+
 本地打包（三个 nupkg 都要放进源；Web/Mvc 包依赖引擎包）：
 
 ```bash
@@ -146,7 +148,7 @@ ApprovalProcess.Validating += (process, definition) =>
 
 ## 办理页通用查询栏
 
-办理台（`samples/web` 的 `RuntimeDesk.vue`，`/Approval/Runtime`）的待办 / 抄送 / 已办 / 草稿四个页签共用一条查询栏，条件由后端过滤（不是前端本地过滤）：
+办理台（`samples/web` 的 `RuntimeDesk.vue`，`/Approval/Runtime`）的待办 / 抄送 / 已办 / 草稿 / 检索页签共用一条查询栏，条件由后端过滤（不是前端本地过滤）：
 
 | 条件 | 参数 | 口径 |
 |------|------|------|
@@ -156,14 +158,17 @@ ApprovalProcess.Validating += (process, definition) =>
 | 发起部门 | `departmentId` / `department` | 实例 DepartmentId，或部门名包含匹配 |
 | 发起时间 | `start` / `end` | 实例 `StartTime` 范围；只传日期时结束日按当天 23:59:59 |
 | 当前办理人 | `assigneeId` / `assignee` | 任务办理人编号，或姓名/登录名关键字 |
+| 指定办理人 | `handlerId` / `handler` | 任意历史任务（含已办、转办）的办理人，不要求仍在待处理 |
 | 流程状态 | `status` | 0 草稿 / 1 审批中 / 2 已通过 / 3 已驳回 / 4 已取消 / 5 已终止 / 6 待补充 |
+| 逾期 | `overdue` | `true` 只看已逾期、`false` 只看未逾期（任务级条件） |
 
-四个端点 `GET /api/Approval/Runtime/{Inbox,Done,Cc,Drafts}` 都接受上述查询参数（与分页参数 `pageIndex`/`pageSize` 并用）；不传时行为与旧版一致。条件只过滤，不扩大「本人 + 有效委托」的可见底集：
+四个列表端点 `GET /api/Approval/Runtime/{Inbox,Done,Cc,Drafts}` 与 `GET /api/Approval/Runtime/Search` 都接受上述查询参数（与分页参数 `pageIndex`/`pageSize` 并用）；不传时行为与旧版一致。条件只过滤，不扩大「本人 + 有效委托」的可见底集：
 
 - 待办/已办/抄送：先取本人与有效委托范围内的任务，再按实例条件与办理人条件过滤；
-- 草稿：只查本人发起的草稿/待补充，状态条件未指定时强制收窄为草稿+待补充；草稿没有待处理审批任务，指定「当前办理人」返回空。
+- 草稿：只查本人发起的草稿/待补充，状态条件未指定时强制收窄为草稿+待补充；草稿没有待处理审批任务，指定「当前办理人」「逾期」返回空；
+- 检索：先做可见性与隐藏字段脱敏，再套用通用条件，最后分页；「当前办理人」「逾期」按是否存在命中的待处理审批任务判定。
 
-响应行新增查询栏需要的字段：`processId/processName/initiatorId/initiatorName/departmentId/departmentName/startTime/instanceStatus/instanceStatusName`（任务行），草稿行同样带 `processName/departmentName/startTime/currentNode`。新建查询条件模型为 `ApprovalQuery`（核心包），任务分页方法 `InboxPage/DonePage/CcInboxPage` 增加带 `ApprovalQuery` 的重载。
+响应行新增查询栏需要的字段：`processId/processName/initiatorId/initiatorName/departmentId/departmentName/startTime/instanceStatus/instanceStatusName`（任务行），草稿行同样带 `processName/departmentName/startTime/currentNode`。第 30 轮任务行再增加 `handleStatus/isReceived/currentNode/currentAssigneeNames`（见下节）。新建查询条件模型为 `ApprovalQuery`（核心包），任务分页方法 `InboxPage/DonePage/CcInboxPage` 增加带 `ApprovalQuery` 的重载。
 
 ## 流程列表与流程管理设置
 
@@ -212,6 +217,15 @@ Web 包内置三个魔方工作台 KPI 小卡（`NewLife.Cube.Widgets.IWidget`�
 - **逾期扫描**：`ApprovalOverdue.Scan(now, max)` 把 `DueTime<=now` 且仍待处理的任务置 `IsOverdue=true`、写一条「逾期提醒」历史（`action=overdue`，系统操作人 0），并发由条件更新保证只成功一次；同时触发 `ApprovalHost.TaskOverdue`（参数任务编号），宿主可订阅发提醒。
 - **定时作业**：Web 包内置 `ApprovalOverdueJob`（`ICubeJob`，`[CronJob("ApprovalOverdue", "0 */5 * * * *", Enable = false)]`），随魔方 `CronJob` 自动注册但**默认不启用**，到「定时作业」页开启或调整表达式。
 - **列表与筛选**：`Runtime/{Inbox,Done,Cc}` 的任务行带 `dueTime` / `isOverdue` / `overdueRemindTime`；查询条件加 `overdue`（`true` 只看已逾期、`false` 只看未逾期）。办理台展示「时限」列与详情提示条。
+
+## 接收待办与办理状态（第 30 轮，下游回灌）
+
+本节的通用能力由下游固定资产与低值易耗品系统（Assets）回灌，不依赖任何业务表：
+
+- **接收待办**：`POST /api/Approval/Runtime/Receive`，请求体 `{ "taskId": "...", "requestId": "..." }`；引擎入口 `ApprovalInstance.Receive(taskId, operatorUserId, requestId, clientIp)`。办理人对自己（或有效委托范围内）的待处理审批任务打「已接收」标记，只写一条 `action=receive`、`actionName=接收` 的 `ApprovalHistory`，不改变任务状态、不推进流程、不增加实例版本。同一任务重复接收幂等（即使换了请求号也只留一条）；非办理人 4031、任务已处理 4092、缺请求号 4001。
+- **办理状态**：`Runtime/{Inbox,Done,Cc}` 任务行（以及详情里的 `tasks`）新增 `handleStatus`、`isReceived`、`currentNode`、`currentAssigneeNames`。`handleStatus` 在审批中按「是否有人接收待办」显示 `未接收` / `办理中`，终态直接显示实例状态名；`currentNode` / `currentAssigneeNames` 取实例当前待处理审批任务（实例级），与任务行自己的 `nodeName` / `assigneeName`（任务级）区分。
+- **指定办理人筛选**：`ApprovalQuery` / `RuntimeQueryInput` 新增 `HandlerId` / `Handler`（编号或姓名关键字），匹配任意历史任务（含已办、转办）的办理人；只匹配当前待处理任务的是 `AssigneeId` / `Assignee`。
+- **示例办理台**：`RuntimeDesk.vue` 的待办 / 抄送 / 已办 / 草稿 / 检索页签共用查询栏；任务列表显示「发起人 / 发起时间 / 当前节点 / 当前办理人 / 办理状态」，未接收的待办行可直接点「接收」。
 
 ## 可选的 TDesign 页面
 

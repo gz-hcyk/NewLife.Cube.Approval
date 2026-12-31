@@ -142,6 +142,16 @@ public class ReadInput
     public String? RequestId { get; set; }
 }
 
+/// <summary>办理人接收待办。</summary>
+public class ReceiveInput
+{
+    /// <summary>任务编号。</summary>
+    public String? TaskId { get; set; }
+
+    /// <summary>幂等请求号。</summary>
+    public String? RequestId { get; set; }
+}
+
 /// <summary>保存表单或流程草稿。</summary>
 public class DesignInput
 {
@@ -264,6 +274,12 @@ public class RuntimeQueryInput
     /// <summary>当前办理人姓名关键字。</summary>
     public String? Assignee { get; set; }
 
+    /// <summary>指定办理人编号：匹配任意历史任务（含已办 / 转办），不要求仍在待处理。</summary>
+    public Int32? HandlerId { get; set; }
+
+    /// <summary>指定办理人姓名关键字（登录名或显示名包含）。</summary>
+    public String? Handler { get; set; }
+
     /// <summary>是否只看逾期（true）/只看未逾期（false）。空表示不过滤。</summary>
     public Boolean? Overdue { get; set; }
 
@@ -282,6 +298,8 @@ public class RuntimeQueryInput
         Status = Status,
         AssigneeId = AssigneeId,
         Assignee = Assignee,
+        HandlerId = HandlerId,
+        Handler = Handler,
         Overdue = Overdue,
     };
 }

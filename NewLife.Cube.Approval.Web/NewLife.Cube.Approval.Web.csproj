@@ -18,7 +18,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="NewLife.Cube" Version="6.16.2026.1030" />
+    <PackageReference Include="NewLife.Cube" Version="6.17.2026.1202" />
   </ItemGroup>
 
   <ItemGroup>

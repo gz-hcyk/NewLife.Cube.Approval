@@ -618,6 +618,48 @@ public partial class ApprovalInstance
     }
 
     /// <summary>
+    /// 办理人接收待办：只写一条 receive 历史，不改变任务状态、不推进流程，也不改实例版本。
+    /// 同一任务重复接收幂等；任务仍须是分配给自己的待处理审批任务（有效委托同权）。
+    /// </summary>
+    public static ApprovalInstance Receive(Int64 taskId, Int32 operatorUserId, String requestId, String? clientIp)
+    {
+        EnsureRequestId(requestId);
+        ApprovalInstance? result = null;
+        Run(() =>
+        {
+            var task = ApprovalTask.FindById(taskId) ?? throw new ApprovalException(4041, "任务不存在");
+            var inst = FindById(task.InstanceId) ?? throw new ApprovalException(4041, "审批单不存在");
+            EnsureTenant(task);
+            EnsureTenant(inst);
+            if (OwnedReplay(inst, requestId, operatorUserId) is { } replayReceive)
+            {
+                result = replayReceive;
+                return;
+            }
+
+            if (task.Kind != TaskKind.Approve) throw new ApprovalException(4091, "只有待处理的审批任务可以接收");
+            // 与已阅同口径：本人或有效委托范围内的代理人可接收，不能借此探测别人的任务
+            if (task.AssigneeId != operatorUserId && !ApprovalAgent.CanHandle(operatorUserId, task))
+                throw new ApprovalException(4031, "您不是该任务的办理人");
+            if (task.Status != TaskStatus.Pending) throw new ApprovalException(4092, "该任务已处理，无需接收");
+
+            // 同一任务只记一条接收历史：换了请求号重试也保持幂等
+            if (ApprovalHistory.FindAll(ApprovalHistory._.TaskId == task.Id & ApprovalHistory._.Action == ApprovalHistory.ReceiveAction).Any())
+            {
+                result = inst;
+                return;
+            }
+
+            var op = Operator(operatorUserId);
+            var now = DateTime.Now;
+            var node = ApprovalNode.FindAllByProcessVersionId(inst.ProcessVersionId).FirstOrDefault(e => e.NodeKey == task.NodeKey);
+            WriteHistory(inst, task, node, ApprovalHistory.ReceiveAction, "接收", MarkAgent("办理人接收任务", task, op), inst.Status, inst.Status, requestId, clientIp, op, now);
+            result = inst;
+        });
+        return FindById(result!.Id) ?? result;
+    }
+
+    /// <summary>
     /// 流程监控。只在这里套数据范围，不注册拦截器，因此待办仍只按办理人过滤。
     /// </summary>
     public static IList<ApprovalInstance> Monitor(User viewer)

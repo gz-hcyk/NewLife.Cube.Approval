@@ -9,6 +9,7 @@ namespace Approval.Data;
 /// <remarks>
 /// 支持：流程（编号或名称）、标题、发起人（编号或姓名关键字）、发起部门（编号或名称关键字）、
 /// 发起时间范围、当前办理人（编号或姓名关键字）、流程状态。
+/// 另支持指定办理人（编号或姓名关键字，匹配任意历史任务）与逾期任务筛选。
 /// 查询只构造条件，不改变可见性边界——调用方仍以本人待办/已办/抄送/草稿为底集。
 /// </remarks>
 public sealed class ApprovalQuery
@@ -49,11 +50,23 @@ public sealed class ApprovalQuery
     /// <summary>当前办理人姓名关键字。</summary>
     public String? Assignee { get; set; }
 
+    /// <summary>
+    /// 指定办理人编号：匹配任意历史任务（含待办、已办、转办）的办理人，不要求任务仍在待处理。
+    /// 与 <see cref="AssigneeId"/>（当前待办办理人）不同。
+    /// </summary>
+    public Int32? HandlerId { get; set; }
+
+    /// <summary>指定办理人姓名关键字（登录名或显示名包含）。</summary>
+    public String? Handler { get; set; }
+
     /// <summary>是否只看逾期 / 只看未逾期。null 表示不过滤。</summary>
     public Boolean? Overdue { get; set; }
 
     /// <summary>任务级条件（逾期）是否存在。不属于实例级过滤。</summary>
     public Boolean HasTaskFilter => Overdue != null;
+
+    /// <summary>是否指定了历史办理人（任意任务）。</summary>
+    public Boolean HasHandlerFilter => (HandlerId != null && HandlerId > 0) || !Handler.IsNullOrWhiteSpace();
 
     /// <summary>是否存在实例级筛选条件（不含当前办理人）。</summary>
     public Boolean HasInstanceFilter =>
@@ -68,7 +81,7 @@ public sealed class ApprovalQuery
         || (Status != null && Status >= 0);
 
     /// <summary>是否存在任意筛选条件。</summary>
-    public Boolean HasAny => HasInstanceFilter || HasTaskFilter || AssigneeId != null || !Assignee.IsNullOrWhiteSpace();
+    public Boolean HasAny => HasInstanceFilter || HasTaskFilter || HasHandlerFilter || AssigneeId != null || !Assignee.IsNullOrWhiteSpace();
 
     /// <summary>构造实例条件表达式。无实例级条件时返回 null。</summary>
     public Expression? BuildInstanceExpression()
@@ -103,16 +116,42 @@ public sealed class ApprovalQuery
         return exp;
     }
 
-    /// <summary>按实例条件查出匹配的实例编号集合。无实例级条件时返回 null（表示不按实例过滤）。</summary>
+    /// <summary>
+    /// 按实例条件与指定办理人条件查出匹配的实例编号集合。两者都没有时返回 null（表示不按实例过滤）。
+    /// </summary>
     public HashSet<Int64>? MatchInstanceIds()
     {
         var exp = BuildInstanceExpression();
-        if (exp == null) return null;
-        var ids = ApprovalInstance.FindAll(exp, null, "Id", 0, 0)
-            .Select(inst => inst.Id)
-            .ToHashSet();
+        HashSet<Int64>? ids = null;
+        if (exp != null)
+        {
+            ids = ApprovalInstance.FindAll(exp, null, "Id", 0, 0)
+                .Select(inst => inst.Id)
+                .ToHashSet();
+        }
+        var handlerIds = MatchHandlerInstanceIds();
+        if (handlerIds == null) return ids;
+        if (ids == null) return handlerIds;
+        ids.IntersectWith(handlerIds);
         return ids;
     }
+
+    /// <summary>
+    /// 按指定办理人匹配历史实例：任一轮次、任一任务（含待办 / 已办 / 转办）的办理人命中即算。
+    /// 与当前办理人不同，不要求任务仍在待处理。null 表示未指定；空集合表示指定了但无人命中。
+    /// </summary>
+    public HashSet<Int64>? MatchHandlerInstanceIds()
+    {
+        var ids = ResolveHandlerIds();
+        if (ids == null) return null;
+        if (ids.Count == 0) return [];
+        return ApprovalTask.FindAll(ApprovalTask._.AssigneeId.In(ids))
+            .Select(task => task.InstanceId)
+            .ToHashSet();
+    }
+
+    /// <summary>解析指定办理人编号集合。null 表示未指定；空集合表示指定了但无人命中。</summary>
+    public List<Int32>? ResolveHandlerIds() => ResolveUserIds(HandlerId, Handler, allUsers: true);
 
     /// <summary>解析当前办理人编号集合。null 表示未指定办理人条件；空集合表示指定了但无人命中。</summary>
     public List<Int32>? ResolveAssigneeIds() => ResolveUserIds(AssigneeId, Assignee, allUsers: true);
