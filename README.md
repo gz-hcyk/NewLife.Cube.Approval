@@ -180,7 +180,7 @@ Web 包内置三个魔方工作台 KPI 小卡（`NewLife.Cube.Widgets.IWidget`�
 | `ApprovalDone` | 审批已办 | `ApprovalTask.Done`（已同意/已驳回/已退回/已转办） | `/Approval/Runtime?tab=done` |
 | `ApprovalCc` | 未读抄送 | `ApprovalTask.CcInbox`（待已阅抄送） | `/Approval/Runtime?tab=cc` |
 
-三个部件都不设 `AdminOnly` 与 `Permission`（个人数据，所有登录用户可见），未登录时按 0 返回。宿主可用 Cube 自带的 `/Cube/Widget` 页启用/禁用或调整分组顺序（`Parameter` 表 `Widget.Enable` / `Widget.Group`）。`samples/web` 的仪表盘已接入并在顶部展示这三张卡，办理台支持 `?tab=done|cc` 直达对应页签。
+三个部件都不设 `AdminOnly` 与 `Permission`（个人数据，所有登录用户可见），未登录时按 0 返回。三者分别走 `ApprovalTask.InboxCount` / `DoneCount` / `CcInboxCount` 计数，不加载整张任务列表。宿主可用 Cube 自带的 `/Cube/Widget` 页启用/禁用或调整分组顺序（`Parameter` 表 `Widget.Enable` / `Widget.Group`）。`samples/web` 的仪表盘已接入并在顶部展示这三张卡，办理台支持 `?tab=done|cc` 直达对应页签。
 
 ## 可选的 TDesign 页面
 
@@ -192,6 +192,8 @@ NuGet 包不带前端。`samples/web` 是一份完整的魔方 TDesign 壳，用
 - `ApprovalAdmin/Process` → 流程设计
 
 没有这些页时，接口仍然可用。办理和委托控制器没有 `GetPage`，通用实体列表打不开它们。
+
+办理台列表（`/api/Approval/Runtime/{Inbox,Done,Cc,Search}`）接受魔方内置分页参数 `pageIndex` / `pageSize`，无参取第 1 页 20 条；响应 `data` 仍是数组，分页块在顶层 `page`（`PageModel`，含 `totalCount`）。`Candidates` 只有显式带 `pageIndex` 或 `pageSize` 时才分页，并支持 `keyword` 按登录名 / 昵称 / 手机 / 邮箱包含匹配。
 
 ### MVC 页面（Razor + bpmn-js）
 

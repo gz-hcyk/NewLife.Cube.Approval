@@ -77,6 +77,22 @@
 
 首个可用版本：表单/流程发布、发起与代发起、或签/会签/依次审批、转办、撤回、重提、排他网关、成对并行、抄送已阅、加签、监控、字段权限、分类、10 类办理人规则中的 9 类（`initiator` 于 1.2.0 加入）、业务宿主事件 `ApprovalHost.InstanceChanged`。引擎拆为 `NewLife.Cube.Approval` 与 `NewLife.Cube.Approval.Web` 两个包。
 
+## 未发布（第 25 轮，2026-12-30）
+
+### 新增
+
+- **列表分页**：`/api/Approval/Runtime/{Inbox,Done,Cc,Search}` 接入魔方内置分页（`pageIndex`/`pageSize`），响应 `data` 仍为数组，`page` 块为 `PageModel`（`pageIndex/pageSize/totalCount/longTotalCount`）；无参取默认第 1 页。`Search` 先按可见性过滤再分页，`totalCount` 为可见命中数。
+- **选人关键字检索与分页**：`/api/Approval/Runtime/Candidates` 新增 `keyword`（登录名/昵称/手机/邮箱包含）与 `pageIndex`/`pageSize`；不传分页参数时保持旧行为返回全量数组。
+- **引擎分页方法**：`ApprovalTask.InboxPage/CcInboxPage/DonePage` 与 `InboxCount/CcInboxCount/DoneCount`，合并口径与 `Inbox/CcInbox/Done` 一致（本人 + 有效委托）。
+- **KPI 轻量计数**：工作台三张审批 KPI 卡改走计数方法，不再加载整张任务列表。
+- **前端**：`RuntimeDesk.vue` 四个列表页签服务端分页；选人下拉改服务端关键字检索（`candidates.ts` 复用）；`DelegationDesk.vue` 同步。
+
+### 升级注意
+
+- 无表结构变更、无新增依赖。
+- `Inbox/Done/Cc` 未传 `pageIndex`/`pageSize` 时默认只返回第 1 页 20 条（旧版返回全量），长列表调用方需补分页参数。
+- `Candidates` 仅在显式带分页参数时返回 `page` 块；无参调用行为与 1.3.0 相同。
+
 ## 未发布（第 24 轮，2026-12-30）
 
 ### 新增

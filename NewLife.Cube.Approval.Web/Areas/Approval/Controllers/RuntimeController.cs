@@ -4,7 +4,11 @@ using Approval.Data.Entities;
 using Microsoft.AspNetCore.Mvc;
 using NewLife;
 using NewLife.Cube;
+using NewLife.Data;
+using NewLife.Web;
+using XCode;
 using XCode.Membership;
+using User = XCode.Membership.User;
 
 namespace Approval.Web.Areas.Approval.Controllers;
 
@@ -50,34 +54,70 @@ public class RuntimeController : ControllerBaseX
         }
     }
 
-    /// <summary>可选用户。本人锁定、代发起选学生、转办选接任人都用这份名单。</summary>
+    /// <summary>
+    /// 可选用户。本人锁定、代发起选学生、转办选接任人都用这份名单。
+    /// 支持 <c>keyword</c>（按登录名/昵称/手机/邮箱包含匹配）与魔方内置分页参数 <c>pageIndex</c>/<c>pageSize</c>；
+    /// 两者都不传时保持旧行为，返回全量启用用户，已有调用方零改动。
+    /// </summary>
     /// <remarks>
-    /// 唯一数据面不限办理人的端点（返回全量启用用户目录），因此独立特权位 256「选人」按需授权，
+    /// 唯一数据面不限办理人的端点（返回启用用户目录），因此独立特权位 256「选人」按需授权，
     /// 不随办理类动作默认放行；与历史「查看单据」128 脱钩（该位已回收留空）。监控（64）同为特权位。
     /// </remarks>
+    /// <param name="keyword">姓名/登录名/昵称/手机/邮箱关键字，空表示不过滤。</param>
     [EntityAuthorize((PermissionFlags)256)]
     [DisplayName("选人")]
     [HttpGet]
-    public ActionResult Candidates()
+    public ActionResult Candidates(String? keyword = null)
     {
         try
         {
             _ = Current();
-            var list = XCode.Membership.User.FindAll()
-                .Where(user => user != null && user.Enable)
-                .Select(user => new
-                {
-                    id = user.ID,
-                    name = user.Name,
-                    displayName = user.DisplayName.IsNullOrEmpty() ? user.Name : user.DisplayName,
-                    departmentId = user.DepartmentID,
-                });
-            return Json(0, "ok", list, null);
+            var exp = XCode.Membership.User.@_.Enable == true;
+            if (!keyword.IsNullOrEmpty())
+            {
+                var key = keyword!.Trim();
+                exp &= new WhereExpression(XCode.Membership.User.@_.Name.Contains(key), Operator.Or, XCode.Membership.User.@_.DisplayName.Contains(key))
+                    | XCode.Membership.User.@_.Mobile.Contains(key)
+                    | XCode.Membership.User.@_.Mail.Contains(key);
+            }
+            var paged = wantPage();
+            if (!paged)
+            {
+                var list = XCode.Membership.User.FindAll(exp)
+                    .Select(DescribeUser);
+                return Json(0, "ok", list, null);
+            }
+
+            var page = BuildPage(null);
+            var rows = XCode.Membership.User.FindAll(exp, page);
+            return Json(0, "ok", rows.Select(DescribeUser), new { page = page.ToModel() });
         }
         catch (ApprovalException ex)
         {
             return Json(ex.Code, ex.Message, null, null);
         }
+
+        // 显式带分页参数才分页：pageIndex/pageSize 任一出现即进入分页
+        Boolean wantPage() => !String.IsNullOrEmpty(Request.Query["pageIndex"]) || !String.IsNullOrEmpty(Request.Query["pageSize"]);
+    }
+
+    private static Object DescribeUser(User user) => new
+    {
+        id = user.ID,
+        name = user.Name,
+        displayName = user.DisplayName.IsNullOrEmpty() ? user.Name : user.DisplayName,
+        departmentId = user.DepartmentID,
+    };
+
+    /// <summary>按当前请求的魔方内置分页参数构造 <see cref="Pager"/>，未传时取默认值。</summary>
+    private Pager BuildPage(String? sort)
+    {
+        var pager = new Pager(WebHelper.Params);
+        pager.RetrieveTotalCount = true;
+        if (pager.PageIndex < 1) pager.PageIndex = 1;
+        if (pager.PageSize <= 0) pager.PageSize = 20;
+        if (!sort.IsNullOrEmpty() && pager.Sort.IsNullOrEmpty()) pager.Sort = sort;
+        return pager;
     }
 
     /// <summary>可选部门。只给"部门"类型字段和组织结构展示用，返回启用部门的编号与名称。</summary>
@@ -161,7 +201,10 @@ public class RuntimeController : ControllerBaseX
         }
     }
 
-    /// <summary>按可检索字段的值查找实例。关键字按原文包含匹配，例如「回家」能命中「回家一天」。</summary>
+    /// <summary>
+    /// 按可检索字段的值查找实例。关键字按原文包含匹配，例如「回家」能命中「回家一天」。
+    /// 支持魔方内置分页参数 pageIndex/pageSize：先按可见性过滤（参与人或监控范围、隐藏字段脱敏），再对可见结果分页。
+    /// </summary>
     [DisplayName("检索")]
     [HttpGet]
     public ActionResult Search(String? field, String? keyword)
@@ -188,7 +231,11 @@ public class RuntimeController : ControllerBaseX
                 });
             }
 
-            return Json(0, "ok", list, null);
+            var page = BuildPage(null);
+            page.TotalCount = list.Count;
+            var start = (page.PageIndex - 1) * page.PageSize;
+            var slice = start >= list.Count ? [] : list.Skip(start).Take(page.PageSize).ToList();
+            return Json(0, "ok", slice, new { page = page.ToModel() });
         }
         catch (ApprovalException ex)
         {
@@ -423,7 +470,7 @@ public class RuntimeController : ControllerBaseX
         }
     }
 
-    /// <summary>当前用户的待办。</summary>
+    /// <summary>当前用户的待办。支持魔方内置分页参数 pageIndex/pageSize，未传时取默认第一页。</summary>
     [DisplayName("待办")]
     [HttpGet]
     public ActionResult Inbox()
@@ -431,7 +478,9 @@ public class RuntimeController : ControllerBaseX
         try
         {
             var user = Current();
-            return Json(0, "ok", ApprovalTask.Inbox(user.ID).Select(t => DescribeTask(t, user.ID)), null);
+            var page = BuildPage(null);
+            var list = ApprovalTask.InboxPage(user.ID, page);
+            return Json(0, "ok", list.Select(t => DescribeTask(t, user.ID)), new { page = page.ToModel() });
         }
         catch (ApprovalException ex)
         {
@@ -439,7 +488,7 @@ public class RuntimeController : ControllerBaseX
         }
     }
 
-    /// <summary>当前用户的已办。</summary>
+    /// <summary>当前用户的已办。支持魔方内置分页参数 pageIndex/pageSize。</summary>
     [DisplayName("已办")]
     [HttpGet]
     public ActionResult Done()
@@ -447,7 +496,9 @@ public class RuntimeController : ControllerBaseX
         try
         {
             var user = Current();
-            return Json(0, "ok", ApprovalTask.Done(user.ID).Select(t => DescribeTask(t, user.ID)), null);
+            var page = BuildPage(null);
+            var list = ApprovalTask.DonePage(user.ID, page);
+            return Json(0, "ok", list.Select(t => DescribeTask(t, user.ID)), new { page = page.ToModel() });
         }
         catch (ApprovalException ex)
         {
@@ -455,7 +506,7 @@ public class RuntimeController : ControllerBaseX
         }
     }
 
-    /// <summary>当前用户尚未阅读的抄送。</summary>
+    /// <summary>当前用户尚未阅读的抄送。支持魔方内置分页参数 pageIndex/pageSize。</summary>
     [DisplayName("抄送")]
     [HttpGet]
     public ActionResult Cc()
@@ -463,7 +514,9 @@ public class RuntimeController : ControllerBaseX
         try
         {
             var user = Current();
-            return Json(0, "ok", ApprovalTask.CcInbox(user.ID).Select(t => DescribeTask(t, user.ID)), null);
+            var page = BuildPage(null);
+            var list = ApprovalTask.CcInboxPage(user.ID, page);
+            return Json(0, "ok", list.Select(t => DescribeTask(t, user.ID)), new { page = page.ToModel() });
         }
         catch (ApprovalException ex)
         {

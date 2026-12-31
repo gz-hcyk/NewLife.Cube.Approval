@@ -20,7 +20,7 @@ public class ApprovalTodoWidget : IWidget
     public Object GetData()
     {
         var userId = ManageProvider.User?.ID ?? 0;
-        var count = userId > 0 ? ApprovalTask.Inbox(userId).Count : 0;
+        var count = userId > 0 ? ApprovalTask.InboxCount(userId) : 0;
         return new KpiModel
         {
             Value = count.ToString("n0"),
@@ -38,7 +38,7 @@ public class ApprovalDoneWidget : IWidget
     public Object GetData()
     {
         var userId = ManageProvider.User?.ID ?? 0;
-        var count = userId > 0 ? ApprovalTask.Done(userId).Count : 0;
+        var count = userId > 0 ? ApprovalTask.DoneCount(userId) : 0;
         return new KpiModel
         {
             Value = count.ToString("n0"),
@@ -56,7 +56,7 @@ public class ApprovalCcWidget : IWidget
     public Object GetData()
     {
         var userId = ManageProvider.User?.ID ?? 0;
-        var count = userId > 0 ? ApprovalTask.CcInbox(userId).Count : 0;
+        var count = userId > 0 ? ApprovalTask.CcInboxCount(userId) : 0;
         return new KpiModel
         {
             Value = count.ToString("n0"),

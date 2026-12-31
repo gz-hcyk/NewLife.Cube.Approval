@@ -3,7 +3,7 @@
     <template #actions>
       <t-button theme="primary" @click="openStart">发起申请</t-button>
     </template>
-    <t-tabs v-model="tab" @change="loadList">
+    <t-tabs v-model="tab" @change="onTabChange">
       <t-tab-panel value="inbox" label="待办" />
       <t-tab-panel value="cc" label="抄送" />
       <t-tab-panel value="done" label="已办" />
@@ -12,7 +12,7 @@
     </t-tabs>
     <div v-if="tab === 'search'" class="search-bar">
       <t-input v-model="keyword" placeholder="按事由检索，例如回家" />
-      <t-button theme="primary" @click="runSearch">检索</t-button>
+      <t-button theme="primary" @click="runSearch()">检索</t-button>
     </div>
     <t-table
       v-if="tab === 'search'"
@@ -20,7 +20,10 @@
       :data="searchRows"
       :columns="searchColumns"
       :loading="loading"
+      :pagination="pagination"
+      disable-data-page
       hover
+      @page-change="onPageChange"
       @row-click="onSearchRow"
     />
     <t-table
@@ -29,7 +32,10 @@
       :data="displayRows"
       :columns="tab === 'drafts' ? draftColumns : columns"
       :loading="loading"
+      :pagination="tab === 'drafts' ? undefined : pagination"
+      :disable-data-page="tab !== 'drafts'"
       hover
+      @page-change="onPageChange"
       @row-click="onRow"
     />
 
@@ -70,8 +76,8 @@
         <div class="actions">
           <t-button v-if="activeTask" theme="primary" @click="agree">同意</t-button>
           <t-button v-if="activeTask" theme="danger" variant="outline" @click="rejectOpen = true">驳回</t-button>
-          <t-button v-if="activeTask" variant="outline" @click="transferOpen = true">转办</t-button>
-          <t-button v-if="activeTask" variant="outline" @click="addSignOpen = true">加签</t-button>
+          <t-button v-if="activeTask" variant="outline" @click="openTransfer">转办</t-button>
+          <t-button v-if="activeTask" variant="outline" @click="openAddSign">加签</t-button>
           <t-button v-if="ccTask" theme="primary" @click="markRead">已阅</t-button>
           <t-button v-if="canWithdraw" variant="outline" @click="withdrawOpen = true">撤回</t-button>
           <t-button v-if="canResubmit" theme="primary" @click="openResubmit">重新提交</t-button>
@@ -108,13 +114,39 @@
         </t-form-item>
         <t-form-item label="学生">
           <t-input v-if="!start.proxy" :value="meLabel" disabled />
-          <t-select v-else v-model="start.subjectUserId" :options="studentOptions" placeholder="必须选择学生" />
+          <t-select
+            v-else
+            v-model="start.subjectUserId"
+            :options="studentOptions"
+            placeholder="必须选择学生"
+            filterable
+            :filter="() => true"
+            :loading="peopleLoading"
+            @search="onPeopleSearch"
+          />
         </t-form-item>
         <t-form-item v-if="counselorAccess !== 'hidden'" label="该生辅导员">
-          <t-select v-model="start.counselorUserId" :options="userOptions" placeholder="按学生选择辅导员" :disabled="counselorAccess === 'readonly'" />
+          <t-select
+            v-model="start.counselorUserId"
+            :options="userOptions"
+            placeholder="按学生选择辅导员"
+            :disabled="counselorAccess === 'readonly'"
+            filterable
+            :filter="() => true"
+            :loading="peopleLoading"
+            @search="onPeopleSearch"
+          />
         </t-form-item>
         <t-form-item v-for="pick in picks" :key="pick.nodeKey" :label="pick.name || '发起人自选'">
-          <t-select v-model="pickUsers[pick.nodeKey]" :options="userOptions" placeholder="选择办理人" />
+          <t-select
+            v-model="pickUsers[pick.nodeKey]"
+            :options="userOptions"
+            placeholder="选择办理人"
+            filterable
+            :filter="() => true"
+            :loading="peopleLoading"
+            @search="onPeopleSearch"
+          />
         </t-form-item>
         <t-form-item v-for="field in visibleStartFields" :key="field.key" :label="field.label">
           <div class="field-cell">
@@ -155,12 +187,28 @@
     </t-dialog>
 
     <t-dialog v-model:visible="transferOpen" header="转办" @confirm="transfer">
-      <t-select v-model="transferUserId" :options="transferOptions" placeholder="选择另一名用户" />
+      <t-select
+        v-model="transferUserId"
+        :options="transferOptions"
+        placeholder="选择另一名用户"
+        filterable
+        :filter="() => true"
+        :loading="peopleLoading"
+        @search="onPeopleSearch"
+      />
       <t-textarea v-model="transferComment" class="gap" placeholder="转办说明" />
     </t-dialog>
 
     <t-dialog v-model:visible="addSignOpen" header="向后加签" @confirm="addSign">
-      <t-select v-model="addSignUserId" :options="transferOptions" placeholder="选择加签人" />
+      <t-select
+        v-model="addSignUserId"
+        :options="transferOptions"
+        placeholder="选择加签人"
+        filterable
+        :filter="() => true"
+        :loading="peopleLoading"
+        @search="onPeopleSearch"
+      />
       <t-textarea v-model="addSignComment" class="gap" placeholder="加签说明" />
     </t-dialog>
 
@@ -179,6 +227,7 @@ import FlowChart from './FlowChart.vue';
 import FormFieldInput from './FormFieldInput.vue';
 import type { DesignField } from './formField';
 import { evaluateForm } from './exprEval';
+import { searchCandidates } from './candidates';
 import { edgeCaption, instanceMarks, type ChartEdge, type ChartNode, type NodeMark } from './flowChart';
 
 defineProps<{ area?: string; controller?: string; title?: string }>();
@@ -258,6 +307,7 @@ interface Person {
   id: number;
   name: string;
   displayName: string;
+  departmentId?: number;
 }
 interface ProcessOption {
   id: number;
@@ -308,6 +358,16 @@ const addSignUserId = ref<number | undefined>();
 const addSignComment = ref('');
 const me = ref<Person | null>(null);
 const people = ref<Person[]>([]);
+const peopleLoading = ref(false);
+// 候选名单是否真的可用（256 选人特权位决定）。未授位时接口 403，下拉退化为空。
+const candidatesReady = ref(false);
+const pagination = ref({
+  current: 1,
+  pageSize: 20,
+  total: 0,
+  showPageSize: true,
+  pageSizeOptions: [10, 20, 50, 100],
+});
 const departments = ref<{ id: number; name: string }[]>([]);
 const processes = ref<ProcessOption[]>([]);
 const start = ref({
@@ -517,15 +577,66 @@ async function loadList() {
     if (!me.value) me.value = await unwrap(getApi<Person>('/Approval/Runtime/Me'));
     if (tab.value === 'drafts') {
       drafts.value = (await unwrap(getApi<DraftRow[]>('/Approval/Runtime/Drafts'))) || [];
+      pagination.value.total = 0;
     } else {
       const path = tab.value === 'done' ? '/Approval/Runtime/Done' : tab.value === 'cc' ? '/Approval/Runtime/Cc' : '/Approval/Runtime/Inbox';
-      rows.value = (await unwrap(getApi<TaskRow[]>(path))) || [];
+      const env = await getApi<TaskRow[]>(path, {
+        pageIndex: pagination.value.current,
+        pageSize: pagination.value.pageSize,
+      });
+      if (env.code !== 0) throw new Error(env.message || '请求失败');
+      rows.value = env.data || [];
+      const page = (env as unknown as { page?: { totalCount?: number } }).page;
+      pagination.value.total = Number(page?.totalCount ?? rows.value.length);
     }
   } catch (error) {
     tell(error);
   } finally {
     loading.value = false;
   }
+}
+
+function onTabChange() {
+  pagination.value.current = 1;
+  loadList();
+}
+
+async function reloadPeople(keyword: string) {
+  peopleLoading.value = true;
+  try {
+    const result = await searchCandidates(keyword);
+    people.value = result.rows;
+    candidatesReady.value = true;
+  } catch {
+    // 选人需要 256 特权位：未授权时退化为空名单，由页面给出可读提示，不打断当前操作
+    if (!candidatesReady.value) people.value = [];
+  } finally {
+    peopleLoading.value = false;
+  }
+}
+
+let peopleTimer: ReturnType<typeof setTimeout> | undefined;
+function onPeopleSearch(keyword: string) {
+  if (peopleTimer) clearTimeout(peopleTimer);
+  // 输入防抖：每敲一个字不发一次请求
+  peopleTimer = setTimeout(() => { void reloadPeople(keyword); }, 250);
+}
+
+async function openTransfer() {
+  await reloadPeople('');
+  transferOpen.value = true;
+}
+
+async function openAddSign() {
+  await reloadPeople('');
+  addSignOpen.value = true;
+}
+
+function onPageChange(pageInfo: { current: number; pageSize: number }) {
+  pagination.value.current = pageInfo.current;
+  pagination.value.pageSize = pageInfo.pageSize;
+  if (tab.value === 'search') void runSearch(true);
+  else void loadList();
 }
 
 function fillEdits(view: InstanceView) {
@@ -563,14 +674,24 @@ function onSearchRow(context: RowEventContext<TableRowData>) {
   const row = context.row as SearchHit;
   openInstance(row.instanceId, '');
 }
-async function runSearch() {
+async function runSearch(keepPage = false) {
   if (!keyword.value.trim()) {
     MessagePlugin.warning('请填写事由关键字');
     return;
   }
+  if (!keepPage) pagination.value.current = 1;
   loading.value = true;
   try {
-    hits.value = (await unwrap(getApi<SearchHit[]>('/Approval/Runtime/Search', { field: 'reason', keyword: keyword.value.trim() }))) || [];
+    const env = await getApi<SearchHit[]>('/Approval/Runtime/Search', {
+      field: 'reason',
+      keyword: keyword.value.trim(),
+      pageIndex: pagination.value.current,
+      pageSize: pagination.value.pageSize,
+    });
+    if (env.code !== 0) throw new Error(env.message || '请求失败');
+    hits.value = env.data || [];
+    const page = (env as unknown as { page?: { totalCount?: number } }).page;
+    pagination.value.total = Number(page?.totalCount ?? hits.value.length);
   } catch (error) {
     tell(error);
   } finally {
@@ -707,10 +828,14 @@ async function openStart() {
     return;
   }
   // 选人是特权位（256）：没授位的普通用户只是不能代发起/选辅导员/自选办理人，本人发起不受影响，不能连坐
+  // 名单改走服务端关键字检索 + 分页（pageIndex/pageSize），不再一次拉全量用户目录
   try {
-    people.value = (await unwrap(getApi<Person[]>('/Approval/Runtime/Candidates'))) || [];
+    const result = await searchCandidates('');
+    people.value = result.rows;
+    candidatesReady.value = true;
   } catch {
     people.value = [];
+    candidatesReady.value = false;
   }
   // 部门只给「部门」类型字段的选项用，权限失配时退化为空列表，不拦发起
   try {

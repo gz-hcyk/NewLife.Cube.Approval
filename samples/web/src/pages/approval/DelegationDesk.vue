@@ -39,7 +39,10 @@
             v-model="add.agentUserId"
             :options="userOptions"
             filterable
+            :filter="() => true"
+            :loading="peopleLoading"
             placeholder="选择代办人"
+            @search="onPeopleSearch"
           />
           <p v-if="!people.length" class="hint">选人名单不可用：需要「选人」权限，请联系管理员。</p>
         </t-form-item>
@@ -71,6 +74,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { MessagePlugin } from 'tdesign-vue-next';
 import { getApi, postApi, type ApiEnvelope } from '@/api/http';
+import { searchCandidates } from './candidates';
 
 defineProps<{ area?: string; controller?: string; title?: string }>();
 
@@ -96,6 +100,7 @@ interface Person {
   id: number;
   name: string;
   displayName: string;
+  departmentId?: number;
 }
 interface ProcessOption { id: number; name: string }
 interface CategoryOption { id: number; name: string }
@@ -106,6 +111,23 @@ const addOpen = ref(false);
 const mine = ref<DelegationRow[]>([]);
 const toMe = ref<DelegationRow[]>([]);
 const people = ref<Person[]>([]);
+const peopleLoading = ref(false);
+let peopleTimer: ReturnType<typeof setTimeout> | undefined;
+async function reloadPeople(keyword: string) {
+  peopleLoading.value = true;
+  try {
+    people.value = (await searchCandidates(keyword)).rows;
+  } catch {
+    // 选人需要 256 特权位：未授权时保持空名单，由页面提示
+    people.value = [];
+  } finally {
+    peopleLoading.value = false;
+  }
+}
+function onPeopleSearch(keyword: string) {
+  if (peopleTimer) clearTimeout(peopleTimer);
+  peopleTimer = setTimeout(() => { void reloadPeople(keyword); }, 250);
+}
 const processes = ref<ProcessOption[]>([]);
 const categories = ref<CategoryOption[]>([]);
 const add = ref({
@@ -191,8 +213,9 @@ async function openAdd() {
       tell(error);
       return;
     }
+    // 选人改走服务端关键字检索 + 分页（pageIndex/pageSize），不再一次拉全量用户目录
     try {
-      people.value = (await unwrap(getApi<Person[]>('/Approval/Runtime/Candidates'))) || [];
+      people.value = (await searchCandidates('')).rows;
     } catch {
       people.value = [];
     }
