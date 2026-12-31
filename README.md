@@ -203,6 +203,16 @@ Web 包内置三个魔方工作台 KPI 小卡（`NewLife.Cube.Widgets.IWidget`�
 
 三个部件都不设 `AdminOnly` 与 `Permission`（个人数据，所有登录用户可见），未登录时按 0 返回。三者分别走 `ApprovalTask.InboxCount` / `DoneCount` / `CcInboxCount` 计数，不加载整张任务列表。宿主可用 Cube 自带的 `/Cube/Widget` 页启用/禁用或调整分组顺序（`Parameter` 表 `Widget.Enable` / `Widget.Group`）。`samples/web` 的仪表盘已接入并在顶部展示这三张卡，办理台支持 `?tab=done|cc` 直达对应页签。
 
+## 办理时限与逾期
+
+第 27 轮新增节点级办理时限与逾期提醒。超时动作只有**提醒/逾期标记**一档：不改审批结果、不自动通过或驳回，逾期后办理人仍可正常办理。
+
+- **节点时限**：审批节点可配 `timeoutMinutes`（分钟）。`0` 沿用流程级默认 `defaultTimeoutMinutes`（存在流程版本 `Definition` JSON），`-1` 表示本节点不限时。两个设计器（Vue 流程设计页、MVC bpmn-js 页）都可配置；发布后落 `ApprovalNode.TimeoutMinutes`。
+- **任务到期**：到达节点生成待办时算 `ApprovalTask.DueTime`（`< 1900` 的哨兵值表示无期限，抄送不设时限）。
+- **逾期扫描**：`ApprovalOverdue.Scan(now, max)` 把 `DueTime<=now` 且仍待处理的任务置 `IsOverdue=true`、写一条「逾期提醒」历史（`action=overdue`，系统操作人 0），并发由条件更新保证只成功一次；同时触发 `ApprovalHost.TaskOverdue`（参数任务编号），宿主可订阅发提醒。
+- **定时作业**：Web 包内置 `ApprovalOverdueJob`（`ICubeJob`，`[CronJob("ApprovalOverdue", "0 */5 * * * *", Enable = false)]`），随魔方 `CronJob` 自动注册但**默认不启用**，到「定时作业」页开启或调整表达式。
+- **列表与筛选**：`Runtime/{Inbox,Done,Cc}` 的任务行带 `dueTime` / `isOverdue` / `overdueRemindTime`；查询条件加 `overdue`（`true` 只看已逾期、`false` 只看未逾期）。办理台展示「时限」列与详情提示条。
+
 ## 可选的 TDesign 页面
 
 NuGet 包不带前端。`samples/web` 是一份完整的魔方 TDesign 壳，用来演示本仓库的宿主。只要办理台、委托页和两个设计页时，把 `samples/web/src/pages/approval/` 拷进自己的前端，并在专用控制器表登记这四行（菜单仍由后端下发，这里只做页面映射）：

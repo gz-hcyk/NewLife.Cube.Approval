@@ -654,3 +654,45 @@ README 与本文同步：现行权限位模型、13 张表/6 处双可见菜单�
 - 查询栏条件只做收窄过滤，不扩大可见性底集：待办/已办/抄送仍以「本人 + 有效委托」为底，草稿仍以本人发起的草稿/待补充为底。
 - 测试环境偶发 SQLite `attempt to write a readonly database`（第 16 轮已知瞬时窗口），单跑即过，非本轮代码问题。
 - 并行会话（第 25 轮）对 `RuntimeController` 的 `BuildPage`/`BuildPage.ToModel` 与 `ApprovalTask.Biz` 分页实现已合入，本轮在其上扩展，未改动既有分页方法签名。
+
+## 第 27 轮：时限与逾期（节点时限 + 逾期扫描提醒）
+
+日期：2026-12-31。调研结论（`docs/research-2026-12-workflow-form-engines.md`）把「无逾期/时限」列为生产门槛缺口；本轮补齐，超时动作取**仅提醒/逾期标记**（不改审批结果），配置取**节点级 + 流程级默认**，调度用**魔方 CronJob**（用户已确认）。
+
+### 数据模型
+
+1. `ApprovalTask` 新增 3 列：`DueTime`（到期时间；`< 1900` 的哨兵值表示无期限，与 `PrincipalAgent.Expire` 同一约定）、`IsOverdue`（是否已逾期）、`OverdueRemindTime`（最近一次提醒时间）；新增索引 `IX_ApprovalTask_Status_DueTime`。
+2. `ApprovalNode` 新增 `TimeoutMinutes`（办理时限，分钟）：`>0` 按本节点、`0` 回退流程级默认、`-1` 本节点不限时。流程级默认时限 `defaultTimeoutMinutes` 存版本 `Definition` JSON（新增 `FlowGraph.DefaultTimeoutMinutes`），不单列。
+3. `FlowNode.TimeoutMinutes` 写进 FlowGraph JSON；`FlowGraph.CollectErrors/Validate` 校验：审批节点只接受正数或 -1，非审批节点不允许配时限（4222）。
+
+### 引擎（NewLife.Cube.Approval）
+
+4. `ApprovalInstance.ResolveDueTime(inst, node, kind, now)`：抄送不设时限；`node.TimeoutMinutes>0` 用它；`=0` 回退版本定义里的 `defaultTimeoutMinutes`；`-1` 或都无返回 `DateTime.MinValue`。`CreateTask` 落 `DueTime`。
+5. 新增 `ApprovalOverdue`：`Scan(now, max)` 查 `Status=Pending & Kind=Approve & IsOverdue=false & DueTime>=1900-01-01 & DueTime<=now`，`DueTime` 升序，逐条 `MarkOverdue`；`MarkOverdue` 用条件更新 `WHERE Id AND Status=Pending AND IsOverdue=false` 保证并发只成功一次，成功后追加一条历史（`action=overdue` / `actionName=逾期提醒` / `OperatorId=0` / `RequestId=overdue-{taskId}`，`TenantId` 从任务带入，`CreateTime=now`）并触发 `ApprovalHost.TaskOverdue`。
+6. `ApprovalHost` 新增 `TaskOverdue` 事件（参数任务编号），逐订阅者隔离异常，与 `InstanceChanged` 同约定。
+7. `ApprovalQuery` 新增 `Overdue`（bool?）与 `HasTaskFilter`；`ApprovalTask.FilterByQuery` 增加按 `IsOverdue` 过滤。
+
+### Web（NewLife.Cube.Approval.Web）
+
+8. `RuntimeController.DescribeTask` 输出 `dueTime`（空串表示无期限）、`isOverdue`、`overdueRemindTime`；`RuntimeQueryInput` 新增 `Overdue`。
+9. `ProcessController.Design` 节点输出新增 `timeoutMinutes`。
+10. 新增 `ApprovalOverdueJob`（`NewLife.Cube.Jobs.ICubeJob`，`[CronJob("ApprovalOverdue", "0 */5 * * * *", Enable = false)]`）：随 `AddCube` 的 `AddCubeJob` + `JobService.ScanJobs` 自动注册到魔方 `CronJob` 表；**默认不启用**（与 Cube 自带 `AttachmentCleanJob` 一致），由管理员在「定时作业」页开启或改表达式。`Execute` 支持参数传单次上限。
+
+### 前端
+
+11. `ProcessDesignView.vue`：审批节点属性新增「办理时限」输入（分钟，0 沿用默认 / -1 不限）；`NodeRow/RawNode/loadGraph/payload/snapshot/duplicateNode` 全链路处理 `timeoutMinutes`。
+12. `mvc` bpmn-js：`approval-bpmn-core.js` 双向读写 `approval:timeout`（approve 节点且非 0 时才写属性），`approval-bpmn-ui.js` 属性面板新增「办理时限（分钟）」。
+13. `RuntimeDesk.vue`：查询栏新增「逾期」下拉（已逾期/未逾期），表格新增「时限」列（逾期显示「已逾期（到期时间）」，否则显示到期时间，抄送/草稿显示 `-`），详情抽屉在 `activeTask.isOverdue` 时展示错误提示条与「办理时限」项。
+
+### 测试与验证
+
+- 新增 `Approval.Tests/Round27Tests.cs` 6 个用例：`FlowGraph_validates_node_timeout_minutes`、`Task_due_time_uses_node_timeout_then_process_default`、`Overdue_scan_marks_overdue_once_and_writes_history`、`Overdue_scan_skips_future_and_unlimited_tasks`、`Runtime_list_exposes_overdue_fields_and_filter`、`Overdue_job_is_declared_and_executable`。
+- 全量 `dotnet test` **118/118 通过**（112 存量 + 6 新增）；`samples/web` 的 `vue-tsc --noEmit` 与 `vite build --mode release` 通过；bpmn 转换核心 `toBpmnXml`/`fromElements` 的 `timeoutMinutes` 往返用 Node 冒烟验证。
+
+### 边界与未做
+
+- 超时动作只有「提醒/逾期标记」一档：不自动通过、不自动驳回、不转交管理员（按需求方确认）。逾期后办理人仍可正常同意/驳回/退回/转办/加签。
+- 逾期扫描按全局跨租户运行（CronJob 上下文 `TenantId=0`）；若宿主在租户上下文内手动调用 `Scan`，会被 `TenantInterceptor` 自动收窄到当前租户——这是预期行为，不是缺陷。
+- 待办列表排序仍以 `ReceiveTime desc, Id desc` 为准，未把逾期置顶（P2 可选优化）。
+- 流程级默认时限只存 `Definition` JSON，没有独立列/UI 字段；设计器暂只暴露节点级时限。
+- 本轮未动 `ApprovalTask.Inbox/InboxPage` 既有排序与委托合并口径。

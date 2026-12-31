@@ -245,6 +245,7 @@
         <Column Name="AssigneeType" DataType="String" Length="30" Description="办理人规则" />
         <Column Name="AssigneeJson" DataType="String" Length="2000" Description="办理人参数" />
         <Column Name="Sort" DataType="Int32" Description="排序" />
+        <Column Name="TimeoutMinutes" DataType="Int32" Description="办理时限（分钟）" />
       </Columns>
       <Indexes>
         <Index Columns="TenantId" />
@@ -333,12 +334,16 @@
         <Column Name="HandleTime" DataType="DateTime" Description="处理时间" />
         <Column Name="CreateTime" DataType="DateTime" Description="创建时间" />
         <Column Name="UpdateTime" DataType="DateTime" Description="更新时间" />
+        <Column Name="DueTime" DataType="DateTime" Description="到期时间" />
+        <Column Name="IsOverdue" DataType="Boolean" Description="是否已逾期" />
+        <Column Name="OverdueRemindTime" DataType="DateTime" Description="逾期提醒时间" />
       </Columns>
       <Indexes>
         <Index Columns="TenantId" />
         <Index Columns="AssigneeId,Kind,Status,ReceiveTime" />
         <Index Columns="InstanceId,Round,NodeKey,Status" />
         <Index Columns="ProcessId,Status" />
+        <Index Columns="Status,DueTime" />
       </Indexes>
     </Table>
     <Table Name="ApprovalHistory" Description="审批历史。只追加" InsertOnly="True">

@@ -64,6 +64,9 @@
       <t-form-item label="流程状态">
         <t-select v-model="query.status" :options="queryStatusOptions" clearable placeholder="全部状态" style="width: 120px" />
       </t-form-item>
+      <t-form-item label="逾期">
+        <t-select v-model="query.overdue" :options="overdueOptions" clearable placeholder="全部" style="width: 110px" />
+      </t-form-item>
       <t-form-item>
         <t-space>
           <t-button theme="primary" type="submit" :loading="loading">查询</t-button>
@@ -106,12 +109,23 @@
         >
           您正在代办 {{ activeTask.agentOfName || '委托人' }} 的任务，办理记录会标注代办身份。
         </t-alert>
+        <t-alert
+          v-if="activeTask?.isOverdue"
+          theme="error"
+          class="agent-banner"
+          :close="false"
+        >
+          本条待办已逾期{{ activeTask.dueTime ? `（到期时间 ${activeTask.dueTime.slice(0, 16)}）` : '' }}，请尽快处理。
+        </t-alert>
         <t-descriptions :column="2" item-layout="horizontal">
           <t-descriptions-item label="状态">{{ instanceStatus(detail.status) }}</t-descriptions-item>
           <t-descriptions-item label="轮次">{{ detail.round }}</t-descriptions-item>
           <t-descriptions-item label="发起人">{{ detail.userName }}</t-descriptions-item>
           <t-descriptions-item label="业务主体">{{ detail.subjectName }}</t-descriptions-item>
           <t-descriptions-item label="代发起人">{{ detail.proxyName || '无' }}</t-descriptions-item>
+          <t-descriptions-item v-if="activeTask?.dueTime" label="办理时限">
+            {{ activeTask.isOverdue ? '已逾期' : '未逾期' }}（{{ activeTask.dueTime.slice(0, 16) }} 到期）
+          </t-descriptions-item>
         </t-descriptions>
         <h4 class="block-title">表单</h4>
         <t-form label-width="96px">
@@ -311,6 +325,9 @@ interface TaskRow {
   startTime?: string;
   instanceStatus?: number;
   instanceStatusName?: string;
+  dueTime?: string;
+  isOverdue?: boolean;
+  overdueRemindTime?: string;
 }
 interface HistoryRow {
   action: string;
@@ -456,6 +473,7 @@ const query = ref({
   startRange: [] as string[],
   assignee: '',
   status: undefined as number | undefined,
+  overdue: undefined as boolean | undefined,
 });
 /** 查询栏用到的流程与部门选项，首次进入时加载；部门接口失败不影响查询。 */
 async function ensureQueryLookups() {
@@ -497,6 +515,7 @@ function queryParams(): Record<string, unknown> {
   if (q.departmentId) params.departmentId = q.departmentId;
   if (q.assignee.trim()) params.assignee = q.assignee.trim();
   if (q.status !== undefined && q.status !== null) params.status = q.status;
+  if (q.overdue !== undefined && q.overdue !== null) params.overdue = q.overdue;
   const range = q.startRange;
   if (Array.isArray(range) && range.length === 2) {
     if (range[0]) params.start = range[0];
@@ -519,6 +538,7 @@ const columns = [
   { colKey: 'assigneeName', title: '办理人' },
   { colKey: 'agentText', title: '归属' },
   { colKey: 'statusText', title: '状态' },
+  { colKey: 'dueText', title: '时限' },
 ];
 const draftColumns = [
   { colKey: 'title', title: '标题' },
@@ -533,13 +553,23 @@ const searchColumns = [
   { colKey: 'value', title: '事由' },
   { colKey: 'statusText', title: '状态' },
 ];
+const overdueOptions = [
+  { label: '已逾期', value: true },
+  { label: '未逾期', value: false },
+];
+/** 待办时限文本：逾期显示红标，到期时间只显示到分钟；无期限显示短横线。 */
+function dueText(row: TaskRow) {
+  if (row.isOverdue) return row.dueTime ? `已逾期（${row.dueTime.slice(0, 16)}）` : '已逾期';
+  return row.kind === 1 && row.dueTime ? row.dueTime.slice(0, 16) : '-';
+}
 const displayRows = computed(() => (tab.value === 'drafts'
-  ? drafts.value.map((row) => ({ ...row, statusText: row.status === 6 ? '待补充' : instanceStatus(row.status ?? 0) }))
+  ? drafts.value.map((row) => ({ ...row, statusText: row.status === 6 ? '待补充' : instanceStatus(row.status ?? 0), dueText: '-' }))
   : rows.value.map((row) => ({
       ...row,
       // 代办的任务归属人仍是原办理人，用「代 X 办」标出来，避免误当成自己的单
       agentText: row.agentOf && row.agentOf > 0 ? `代${row.agentOfName || row.agentOf}办` : '本人',
       statusText: taskStatus(row.status),
+      dueText: dueText(row),
     }))));
 const searchRows = computed(() => hits.value.map((hit) => ({ ...hit, statusText: instanceStatus(hit.status) })));
 const meLabel = computed(() => me.value?.displayName || me.value?.name || '');
@@ -751,6 +781,7 @@ function onQueryReset() {
     startRange: [],
     assignee: '',
     status: undefined,
+    overdue: undefined,
   };
   pagination.value.current = 1;
   void loadList();

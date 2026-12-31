@@ -16,6 +16,13 @@ public sealed class FlowGraph
     public List<FlowEdge> Edges { get; set; } = [];
 
     /// <summary>
+    /// 流程级默认办理时限（分钟）。0 或负数表示不放默认时限，全部按节点自身配置。
+    /// 节点 <see cref="FlowNode.TimeoutMinutes"/> 为 0 时回退到本值；节点为负数时本节点不限时。
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public Int32 DefaultTimeoutMinutes { get; set; }
+
+    /// <summary>
     /// 手动布局坐标（设计器拖拽）：节点键 → {x,y}。不参与校验，运行时完全忽略，
     /// 仅供设计页还原画布位置。为空时序列化省略键，保持旧草稿 diff 干净。
     /// </summary>
@@ -96,6 +103,12 @@ public sealed class FlowGraph
                     Add("node", node.Key, "角色与部门交集必须选择角色");
                 if (kind == "roleDept" && (node.Assignee?.Departments().Count ?? 0) == 0)
                     Add("node", node.Key, "角色与部门交集必须选择部门");
+                if (node.Type == "approve" && node.TimeoutMinutes != 0 && node.TimeoutMinutes < 0 && node.TimeoutMinutes != -1)
+                    Add("node", node.Key, "办理时限不合法：只能为正数分钟或 -1（不限时）");
+            }
+            else if (node.TimeoutMinutes != 0)
+            {
+                Add("node", node.Key, "只有审批节点可以配置办理时限");
             }
 
             var fieldKeys = new HashSet<String>(StringComparer.Ordinal);
@@ -209,6 +222,12 @@ public sealed class FlowGraph
                 if (kind == "roleDept" && (node.Assignee?.Departments().Count ?? 0) == 0)
                     throw new ApprovalException(4222, "角色与部门交集必须选择部门：" + node.Key);
                 if (node.Type == "approve") node.ApproveMode = ParseMode(node.Mode);
+                if (node.TimeoutMinutes < 0 && node.TimeoutMinutes != -1)
+                    throw new ApprovalException(4222, "办理时限不合法：" + node.Key);
+            }
+            else if (node.TimeoutMinutes != 0)
+            {
+                throw new ApprovalException(4222, "只有审批节点可以配置办理时限：" + node.Key);
             }
 
             var fieldKeys = new HashSet<String>(StringComparer.Ordinal);
@@ -567,6 +586,13 @@ public sealed class FlowNode
 
     /// <summary>本节点上的字段权限。未列出的字段按可编辑。</summary>
     public List<FlowFieldRule> Fields { get; set; } = [];
+
+    /// <summary>
+    /// 办理时限（分钟）。0 表示沿用流程级默认时限；负数表示本节点不限时。
+    /// 只在审批节点上有意义，超时后按「仅提醒」处理（标记逾期 + 写历史 + 通知办理人），不改审批结果。
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public Int32 TimeoutMinutes { get; set; }
 }
 
 /// <summary>节点上的字段权限。</summary>

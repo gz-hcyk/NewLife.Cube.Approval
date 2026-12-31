@@ -228,6 +228,7 @@ public partial class ApprovalProcess : Entity<ApprovalProcess>
                     PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
                 }),
                 Sort = sort,
+                TimeoutMinutes = node.Type == "approve" ? node.TimeoutMinutes : 0,
             };
             row.Insert();
         }

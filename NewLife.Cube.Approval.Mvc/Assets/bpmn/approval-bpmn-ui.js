@@ -378,6 +378,15 @@
             });
             modeSel.addEventListener('change', function () { updateProperties(el, { 'approval:mode': modeSel.value }); setDirty(true); });
             panelForm.appendChild(fieldWrap('处理方式', modeSel));
+
+            var timeoutInput = h('input', { type: 'number', value: String(Number(attrsOf(bo)['approval:timeout'] || 0)) });
+            timeoutInput.addEventListener('change', function () {
+                var v = parseInt(timeoutInput.value, 10) || 0;
+                updateProperties(el, { 'approval:timeout': v === 0 ? undefined : String(v) });
+                setDirty(true);
+            });
+            panelForm.appendChild(fieldWrap('办理时限（分钟）', timeoutInput));
+            panelForm.appendChild(h('p', { class: 'ab-hint', text: '0 表示沿用流程默认时限，-1 表示不限时；超时仅逾期提醒，不自动通过或驳回。' }));
         }
 
         if (type === 'approve' || type === 'cc') {

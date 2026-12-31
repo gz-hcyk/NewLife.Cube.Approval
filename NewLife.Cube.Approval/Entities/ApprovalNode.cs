@@ -102,6 +102,14 @@ public partial class ApprovalNode : ITenantScope
     [DataObjectField(false, false, false, 0)]
     [BindColumn("Sort", "排序", "")]
     public Int32 Sort { get => _Sort; set { if (OnPropertyChanging("Sort", value)) { _Sort = value; OnPropertyChanged("Sort"); } } }
+
+    private Int32 _TimeoutMinutes;
+    /// <summary>办理时限（分钟）。0 表示沿用流程级默认；-1 表示不限时。</summary>
+    [DisplayName("办理时限")]
+    [Description("办理时限")]
+    [DataObjectField(false, false, false, 0)]
+    [BindColumn("TimeoutMinutes", "办理时限（分钟）", "")]
+    public Int32 TimeoutMinutes { get => _TimeoutMinutes; set { if (OnPropertyChanging("TimeoutMinutes", value)) { _TimeoutMinutes = value; OnPropertyChanged("TimeoutMinutes"); } } }
     #endregion
 
     #region 获取/设置 字段值
@@ -122,6 +130,7 @@ public partial class ApprovalNode : ITenantScope
             "AssigneeType" => _AssigneeType,
             "AssigneeJson" => _AssigneeJson,
             "Sort" => _Sort,
+            "TimeoutMinutes" => _TimeoutMinutes,
             _ => base[name]
         };
         set
@@ -138,6 +147,7 @@ public partial class ApprovalNode : ITenantScope
                 case "AssigneeType": _AssigneeType = Convert.ToString(value); break;
                 case "AssigneeJson": _AssigneeJson = Convert.ToString(value); break;
                 case "Sort": _Sort = value.ToInt(); break;
+                case "TimeoutMinutes": _TimeoutMinutes = value.ToInt(); break;
                 default: base[name] = value; break;
             }
         }
@@ -237,6 +247,9 @@ public partial class ApprovalNode : ITenantScope
         /// <summary>排序</summary>
         public static readonly Field Sort = FindByName("Sort");
 
+        /// <summary>办理时限（分钟）</summary>
+        public static readonly Field TimeoutMinutes = FindByName("TimeoutMinutes");
+
         static Field FindByName(String name) => Meta.Table.FindByName(name)!;
     }
 
@@ -272,6 +285,9 @@ public partial class ApprovalNode : ITenantScope
 
         /// <summary>排序</summary>
         public const String Sort = "Sort";
+
+        /// <summary>办理时限（分钟）</summary>
+        public const String TimeoutMinutes = "TimeoutMinutes";
     }
     #endregion
 }

@@ -942,9 +942,38 @@ public partial class ApprovalInstance
             Title = inst.Title,
             ApplicantId = inst.UserId,
             ReceiveTime = now,
+            DueTime = ResolveDueTime(inst, node, kind, now),
             CreateTime = now,
             UpdateTime = now,
         }.Insert();
+    }
+
+    /// <summary>
+    /// 计算任务到期时间。节点 <see cref="ApprovalNode.TimeoutMinutes"/> 为正数时按节点；
+    /// 为 -1 表示该节点不限时；为 0 时回退到流程级默认时限（定义里的 <c>defaultTimeoutMinutes</c>）。
+    /// 两者都没有或抄送任务返回哨兵值 <see cref="DateTime.MinValue"/>（表示无期限）。
+    /// </summary>
+    /// <param name="inst">审批实例。</param>
+    /// <param name="node">当前节点。</param>
+    /// <param name="kind">任务类型，抄送不设时限。</param>
+    /// <param name="now">当前时间。</param>
+    /// <returns>到期时间；无期限时为 <see cref="DateTime.MinValue"/>。</returns>
+    public static DateTime ResolveDueTime(ApprovalInstance inst, ApprovalNode node, TaskKind kind, DateTime now)
+    {
+        if (kind != TaskKind.Approve || node == null) return DateTime.MinValue;
+        var minutes = node.TimeoutMinutes;
+        if (minutes < 0) return DateTime.MinValue;
+        if (minutes == 0)
+        {
+            var version = ApprovalProcessVersion.FindById(inst.ProcessVersionId);
+            if (version != null && !version.Definition.IsNullOrEmpty())
+            {
+                try { minutes = FlowGraph.Parse(version.Definition).DefaultTimeoutMinutes; }
+                catch (ApprovalException) { minutes = 0; }
+            }
+            if (minutes <= 0) return DateTime.MinValue;
+        }
+        return now.AddMinutes(minutes);
     }
 
     /// <summary>

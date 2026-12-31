@@ -280,6 +280,7 @@
             attrs.push('name="' + escapeXml(node.name == null || node.name === '' ? key : node.name) + '"');
             if (id !== key) attrs.push('approval:key="' + escapeXml(key) + '"');
             if (type === 'approve') attrs.push('approval:mode="' + escapeXml(normalizeMode(node.mode)) + '"');
+            if (type === 'approve' && toInt(node.timeoutMinutes, 0) !== 0) attrs.push('approval:timeout="' + toInt(node.timeoutMinutes, 0) + '"');
             if (type === 'approve' || type === 'cc') {
                 attrs.push('approval:assignee="' + escapeXml(JSON.stringify(normalizeAssignee(node.assignee))) + '"');
             }
@@ -378,6 +379,10 @@
             var key = keyById[item.id];
             var node = { key: key, type: flowType, name: item.name ? String(item.name) : key };
             if (flowType === 'approve') node.mode = normalizeMode(attrs['approval:mode']);
+            if (flowType === 'approve') {
+                var timeout = toInt(attrs['approval:timeout'], 0);
+                if (timeout !== 0) node.timeoutMinutes = timeout;
+            }
             if (flowType === 'approve' || flowType === 'cc') {
                 var assigneeRaw = attrs['approval:assignee'];
                 if (assigneeRaw == null || assigneeRaw === '') {

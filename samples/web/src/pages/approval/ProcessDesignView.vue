@@ -101,6 +101,10 @@
               <t-select v-model="selected.assignee.field" :options="fieldOptions" placeholder="联系人字段" />
             </t-form-item>
           </template>
+          <t-form-item v-if="selected.type === 'approve'" label="办理时限">
+            <t-input v-model="selected.timeoutMinutes" placeholder="分钟；0 沿用流程默认，-1 不限时" />
+            <div class="hint">超时仅做逾期提醒与标记，不自动通过或驳回。</div>
+          </t-form-item>
         </t-form>
         <h4 class="block-title">字段权限</h4>
         <t-table row-key="key" :data="selected.fields" :columns="fieldColumns" size="small">
@@ -255,7 +259,7 @@ interface Named { id: number; name: string }
 interface FormField { key: string; label: string }
 interface FieldRule { key: string; access: string }
 interface AssigneeRow { type: string; userIds: number[]; roleIds: number[]; level: string; departmentId?: number; field: string }
-interface NodeRow { key: string; type: string; name: string; mode: string; assignee: AssigneeRow; fields: FieldRule[] }
+interface NodeRow { key: string; type: string; name: string; mode: string; assignee: AssigneeRow; fields: FieldRule[]; timeoutMinutes: string }
 /** 组合条件的一个子项。设计页只做单层 and/or，嵌套由服务端允许但界面不暴露，避免图例过长。 */
 interface ConditionItem { field: string; op: string; value: string }
 interface EdgeRow {
@@ -267,7 +271,7 @@ interface EdgeRow {
 }
 interface CategoryGroup { name: string; processes?: { code: string }[] }
 interface RawNode {
-  key: string; type: string; name: string; mode?: string;
+  key: string; type: string; name: string; mode?: string; timeoutMinutes?: number;
   assignee?: { type?: string; userIds?: number[]; roleIds?: number[]; level?: number; departmentId?: number; field?: string };
   fields?: { key: string; access: string }[];
 }
@@ -417,7 +421,7 @@ function nextKey(prefix: string) {
   return key;
 }
 function makeNode(type: string, name: string): NodeRow {
-  return { key: nextKey(type === 'start' ? 's' : 'n'), type, name, mode: 'any', assignee: blankAssignee(), fields: withFields() };
+  return { key: nextKey(type === 'start' ? 's' : 'n'), type, name, mode: 'any', assignee: blankAssignee(), fields: withFields(), timeoutMinutes: '0' };
 }
 function blankEdge(from: string, to: string, extra: Partial<EdgeRow> = {}): EdgeRow {
   return {
@@ -483,6 +487,7 @@ function loadGraph(definition: string) {
     type: node.type,
     name: node.name,
     mode: node.mode || 'any',
+    timeoutMinutes: String(node.timeoutMinutes || 0),
     assignee: {
       type: node.assignee?.type || 'applicant',
       userIds: node.assignee?.userIds || [],
@@ -735,6 +740,7 @@ function payload() {
         field: node.assignee.field || undefined,
       } : undefined,
       fields: node.fields.filter((field) => field.key),
+      timeoutMinutes: node.type === 'approve' ? Number(node.timeoutMinutes || 0) : 0,
     })),
     edges: edges.value.map((edge, index) => ({
       key: edge.key,
@@ -932,6 +938,7 @@ function duplicateNode() {
     type: source.type,
     name: source.name + ' 副本',
     mode: source.mode,
+    timeoutMinutes: source.timeoutMinutes,
     assignee: { ...source.assignee, userIds: [...source.assignee.userIds], roleIds: [...source.assignee.roleIds] },
     fields: source.fields.map((field) => ({ ...field })),
   };

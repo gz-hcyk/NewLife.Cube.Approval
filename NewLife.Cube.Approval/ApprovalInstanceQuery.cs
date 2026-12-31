@@ -49,6 +49,12 @@ public sealed class ApprovalQuery
     /// <summary>当前办理人姓名关键字。</summary>
     public String? Assignee { get; set; }
 
+    /// <summary>是否只看逾期 / 只看未逾期。null 表示不过滤。</summary>
+    public Boolean? Overdue { get; set; }
+
+    /// <summary>任务级条件（逾期）是否存在。不属于实例级过滤。</summary>
+    public Boolean HasTaskFilter => Overdue != null;
+
     /// <summary>是否存在实例级筛选条件（不含当前办理人）。</summary>
     public Boolean HasInstanceFilter =>
         (ProcessId != null && ProcessId > 0)
@@ -62,7 +68,7 @@ public sealed class ApprovalQuery
         || (Status != null && Status >= 0);
 
     /// <summary>是否存在任意筛选条件。</summary>
-    public Boolean HasAny => HasInstanceFilter || AssigneeId != null || !Assignee.IsNullOrWhiteSpace();
+    public Boolean HasAny => HasInstanceFilter || HasTaskFilter || AssigneeId != null || !Assignee.IsNullOrWhiteSpace();
 
     /// <summary>构造实例条件表达式。无实例级条件时返回 null。</summary>
     public Expression? BuildInstanceExpression()

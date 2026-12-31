@@ -77,6 +77,24 @@
 
 首个可用版本：表单/流程发布、发起与代发起、或签/会签/依次审批、转办、撤回、重提、排他网关、成对并行、抄送已阅、加签、监控、字段权限、分类、10 类办理人规则中的 9 类（`initiator` 于 1.2.0 加入）、业务宿主事件 `ApprovalHost.InstanceChanged`。引擎拆为 `NewLife.Cube.Approval` 与 `NewLife.Cube.Approval.Web` 两个包。
 
+## 未发布（第 27 轮，2026-12-31）
+
+### 新增
+
+- **节点级办理时限**：流程定义审批节点新增 `timeoutMinutes`（分钟）；`0` 沿用流程级默认、`-1` 表示本节点不限时；`approval:timeout` 随 bpmn-js 设计器双向保存；`ApprovalNode` 新增 `TimeoutMinutes` 列。流程级默认时限 `defaultTimeoutMinutes` 存在版本 `Definition` JSON，不落列。
+- **任务到期与逾期标记**：`ApprovalTask` 新增 `DueTime`（到期时间，`< 1900` 为无期限哨兵）、`IsOverdue`、`OverdueRemindTime`；到达节点生成待办时按节点时限、回退流程默认时限计算 `DueTime`。
+- **逾期扫描（仅提醒）**：`ApprovalOverdue.Scan(now, max)` 把到期未处理的待办置为逾期并写一次「逾期提醒」历史（`action=overdue`，系统操作人 0，历史 `TenantId` 取任务自身），不改审批结果、不推进流程；`ApprovalOverdue.MarkOverdue` 条件更新保证并发只成功一次。新增 `ApprovalHost.TaskOverdue` 事件，宿主可据此发提醒。
+- **魔方定时作业**：Web 包新增 `ApprovalOverdueJob`（`ICubeJob` + `[CronJob("ApprovalOverdue","0 */5 * * * *", Enable=false)]`），默认不启用，由管理员在「定时作业」页开启或调整表达式。
+- **运行接口**：任务行新增 `dueTime` / `isOverdue` / `overdueRemindTime`；`Runtime/{Inbox,Done,Cc}` 的通用查询新增 `overdue` 过滤（`true` 只看已逾期、`false` 只看未逾期）。
+- **流程设计器**：Vue 设计页审批节点属性新增「办理时限」输入；MVC bpmn-js 设计器同步支持 `approval:timeout` 属性；`Process/Design` 的节点输出新增 `timeoutMinutes`。
+- **前端**：`RuntimeDesk.vue` 新增「逾期」筛选与「时限」列（逾期标出到期时间），详情抽屉在待办逾期时给出提示并在基本信息里展示办理时限。
+
+### 升级注意
+
+- 新增 3 列（`ApprovalTask.DueTime/IsOverdue/OverdueRemindTime`）+ 1 列（`ApprovalNode.TimeoutMinutes`），XCode 自动加列；新增索引 `IX_ApprovalTask_Status_DueTime`。
+- 逾期扫描是全局跨租户的，须在无租户上下文（`TenantContext.CurrentId=0`）下运行，CronJob 默认满足；启用作业前请确认库中已有到期待办不会被一次性大量标记。
+- 第 25 轮后既有 `Runtime` 列表返回 `page` 块；本轮仅在任务行上增量加字段，未改既有键。
+
 ## 未发布（第 26 轮，2026-12-31）
 
 ### 新增

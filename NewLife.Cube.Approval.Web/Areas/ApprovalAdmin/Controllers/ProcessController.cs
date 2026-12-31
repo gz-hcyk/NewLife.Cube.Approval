@@ -80,6 +80,7 @@ public class ProcessController : ApprovalAdminEntityController<ApprovalProcess>
                     modeLabel = ModeLabel(node.Type, node.Mode),
                     assigneeType = node.Assignee?.Type,
                     assigneeLabel = AssigneeLabel(node.Assignee),
+                    timeoutMinutes = node.TimeoutMinutes,
                     fields = node.Fields.Select(field => new
                     {
                         key = field.Key,

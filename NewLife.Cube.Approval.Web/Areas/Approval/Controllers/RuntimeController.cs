@@ -709,6 +709,10 @@ public class RuntimeController : ControllerBaseX
             startTime = inst == null || inst.StartTime.Year < 1900 ? "" : inst.StartTime.ToString("yyyy-MM-dd HH:mm:ss"),
             instanceStatus = inst == null ? (Int32?)null : (Int32)inst.Status,
             instanceStatusName = inst == null ? null : InstanceStatusName(inst.Status),
+            // 时限与逾期：DueTime 小于 1900 表示不设时限；IsOverdue 在扫描置位后为 true
+            dueTime = t.DueTime.Year < 1900 ? "" : t.DueTime.ToString("yyyy-MM-dd HH:mm:ss"),
+            isOverdue = t.IsOverdue,
+            overdueRemindTime = t.OverdueRemindTime.Year < 1900 ? "" : t.OverdueRemindTime.ToString("yyyy-MM-dd HH:mm:ss"),
         };
     }
 

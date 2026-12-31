@@ -134,6 +134,8 @@ public partial class ApprovalTask : Entity<ApprovalTask>
             if (assignees.Count == 0) return [];
             list = list.Where(task => assignees.Contains(task.AssigneeId)).ToList();
         }
+        if (query.Overdue != null)
+            list = list.Where(task => task.IsOverdue == query.Overdue.Value).ToList();
         return list;
     }
 

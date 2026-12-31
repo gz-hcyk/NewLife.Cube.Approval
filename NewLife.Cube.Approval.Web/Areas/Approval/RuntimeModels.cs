@@ -264,6 +264,9 @@ public class RuntimeQueryInput
     /// <summary>当前办理人姓名关键字。</summary>
     public String? Assignee { get; set; }
 
+    /// <summary>是否只看逾期（true）/只看未逾期（false）。空表示不过滤。</summary>
+    public Boolean? Overdue { get; set; }
+
     /// <summary>转为查询对象。</summary>
     public ApprovalQuery ToQuery() => new()
     {
@@ -279,5 +282,6 @@ public class RuntimeQueryInput
         Status = Status,
         AssigneeId = AssigneeId,
         Assignee = Assignee,
+        Overdue = Overdue,
     };
 }
