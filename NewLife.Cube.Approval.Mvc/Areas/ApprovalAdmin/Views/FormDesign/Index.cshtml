@@ -61,6 +61,11 @@
         .props input[type=text], .props input[type=number], .props select { width:100%; padding:5px 8px; border:1px solid var(--border); border-radius:4px; font-size:13px; }
         .props .switch-line { display:flex; align-items:center; gap:8px; margin-top:8px; }
         .option-line { display:grid; grid-template-columns:1fr 1fr auto; gap:6px; margin-bottom:6px; }
+        .col-card { border:1px solid var(--border); border-radius:4px; padding:6px; margin-bottom:6px; }
+        .col-line { display:grid; grid-template-columns:1fr 1fr 90px auto auto; gap:4px; align-items:center; margin-bottom:4px; }
+        .col-line input[type=text], .col-line select { padding:4px 6px; border:1px solid var(--border); border-radius:4px; font-size:12px; min-width:0; }
+        .col-req { display:flex; align-items:center; gap:2px; font-size:12px; color:var(--muted); white-space:nowrap; }
+        .col-opts { padding-left:8px; }
         .preview-head { display:flex; align-items:center; gap:10px; margin-bottom:10px; }
         .seg { display:flex; border:1px solid var(--border); border-radius:4px; overflow:hidden; }
         .seg button { border:0; background:#fff; padding:4px 12px; cursor:pointer; font-size:12px; color:var(--muted); }
@@ -111,6 +116,7 @@
             <li class="palette-item" draggable="true" data-type="user">用户</li>
             <li class="palette-item" draggable="true" data-type="department">部门</li>
             <li class="palette-item" draggable="true" data-type="switch">开关</li>
+            <li class="palette-item" draggable="true" data-type="table">子表</li>
         </ul>
     </div>
     <div class="panel">
@@ -137,9 +143,11 @@
 <script>
 (function () {
     // ===== 与 Vue 版 formField.ts / 后端 FormSchema 保持一致的契约 =====
-    var TYPE_LABELS = { text:'单行文本', textarea:'多行文本', number:'数字', amount:'金额', date:'日期', select:'下拉单选', multiSelect:'下拉多选', user:'用户', department:'部门', switch:'开关' };
+    var TYPE_LABELS = { text:'单行文本', textarea:'多行文本', number:'数字', amount:'金额', date:'日期', select:'下拉单选', multiSelect:'下拉多选', user:'用户', department:'部门', switch:'开关', table:'子表' };
+    // 子表列可用类型：9 类标量字段，不含 table（与后端 FormSchema.ColumnTypes 一致）
+    var COLUMN_TYPE_LABELS = { text:'单行文本', textarea:'多行文本', number:'数字', amount:'金额', date:'日期', select:'下拉单选', multiSelect:'下拉多选', user:'用户', department:'部门', switch:'开关' };
     var KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-    var supportsDefault = function (t) { return t && ['user','department','multiSelect'].indexOf(t) < 0; };
+    var supportsDefault = function (t) { return t && ['user','department','multiSelect','table'].indexOf(t) < 0; };
     function fieldError(f) {
         var name = f.label || f.key || '未命名字段';
         if (!String(f.key || '').trim()) return name + '：字段键不能为空';
@@ -152,6 +160,24 @@
             var vals = opts.map(function (o) { return String(o.value || '').trim(); }).filter(Boolean);
             if (vals.length !== opts.length) return name + '：选项的提交值不能为空';
             if (new Set(vals).size !== vals.length) return name + '：选项的提交值不能重复';
+        }
+        if (f.type === 'table') {
+            var cols = f.columns || [];
+            if (!cols.length) return name + '：子表至少要有一列';
+            var keys = cols.map(function (c) { return String(c.key || '').trim(); });
+            if (keys.some(function (k) { return !k; })) return name + '：子表列键不能为空';
+            if (keys.some(function (k) { return !KEY_RE.test(k); })) return name + '：子表列键只能用字母、数字和下划线，且不能以数字开头';
+            if (new Set(keys).size !== keys.length) return name + '：子表列键不能重复';
+            for (var ci = 0; ci < cols.length; ci++) {
+                var c = cols[ci], cname = name + '：子表列「' + (c.label || c.key) + '」';
+                if (c.type === 'table') return name + '：子表列不支持嵌套子表';
+                if (c.type === 'select' || c.type === 'multiSelect') {
+                    var copts = c.options || [];
+                    if (!copts.length) return cname + '至少要有一个选项';
+                    if (copts.some(function (o) { return !String(o.value || '').trim(); })) return cname + '的选项提交值不能为空';
+                    if (new Set(copts.map(function (o) { return o.value; })).size !== copts.length) return cname + '的选项提交值不能重复';
+                }
+            }
         }
         return '';
     }
@@ -175,6 +201,8 @@
     fields.forEach(function (f) {
         if (!TYPE_LABELS[f.type]) f.type = 'text';
         if (!f.options) f.options = [];
+        if (!f.columns) f.columns = [];
+        f.columns.forEach(function (c) { if (!c.options) c.options = []; });
         f.default = (f.default === undefined) ? null : f.default;
     });
 
@@ -184,6 +212,24 @@
     function say(text, ok) { msgEl.textContent = text || ''; msgEl.className = 'msg' + (ok ? ' ok' : ''); }
 
     // ===== schema 序列化（与 Vue 版 schemaText 一致：只写有意义的键） =====
+    function columnsJson(columns) {
+        return (columns || []).filter(function (c) { return String(c.key || '').trim(); }).map(function (c) {
+            var item = { key: c.key.trim(), label: (c.label || c.key).trim(), type: c.type || 'text' };
+            if (c.required) item.required = true;
+            if (String(c.placeholder || '').trim()) item.placeholder = c.placeholder.trim();
+            if (String(c.hint || '').trim()) item.hint = c.hint.trim();
+            if ((c.type === 'text' || c.type === 'textarea') && (c.maxLength || 0) > 0) item.maxLength = c.maxLength;
+            if (c.type === 'number' || c.type === 'amount') {
+                if (c.min != null) item.min = c.min;
+                if (c.max != null) item.max = c.max;
+            }
+            if ((c.type === 'select' || c.type === 'multiSelect') && c.options && c.options.length) {
+                item.options = c.options.filter(function (o) { return String(o.value || '').trim(); }).map(function (o) { return { label: (o.label || o.value).trim(), value: o.value.trim() }; });
+            }
+            if (c.default !== null && c.default !== '' && c.default !== undefined) item.default = c.default;
+            return item;
+        });
+    }
     function schemaText() {
         var list = fields.filter(function (f) { return String(f.key || '').trim(); }).map(function (f) {
             var item = { key: f.key.trim(), label: (f.label || f.key).trim(), type: f.type };
@@ -199,6 +245,7 @@
             if ((f.type === 'select' || f.type === 'multiSelect') && f.options.length) {
                 item.options = f.options.filter(function (o) { return String(o.value || '').trim(); }).map(function (o) { return { label: (o.label || o.value).trim(), value: o.value.trim() }; });
             }
+            if (f.type === 'table') item.columns = columnsJson(f.columns);
             if (supportsDefault(f.type) && f.default !== null && f.default !== '' && f.default !== undefined) item.default = f.default;
             return item;
         });
@@ -308,7 +355,8 @@
         var used = new Set(fields.map(function (f) { return f.key; }));
         var n = fields.length + 1, key = 'field' + n;
         while (used.has(key)) key = 'field' + (++n);
-        var f = { key: key, label: '新字段', type: type, required: false, search: false, placeholder: '', hint: '', maxLength: 0, min: null, max: null, options: [], default: null };
+        var f = { key: key, label: '新字段', type: type, required: false, search: false, placeholder: '', hint: '', maxLength: 0, min: null, max: null, options: [], columns: [], default: null };
+        if (type === 'table') f.columns = [{ key: 'col1', label: '列1', type: 'text', required: false, options: [] }];
         if (index == null || index < 0 || index > fields.length) { fields.push(f); activeIndex = fields.length - 1; }
         else { fields.splice(index, 0, f); activeIndex = index; }
         renderCanvas();
@@ -340,6 +388,27 @@
                 h.push('<div class="option-line"><input type="text" data-oi="' + i + '" data-ok="label" value="' + esc(o.label) + '" placeholder="显示名"><input type="text" data-oi="' + i + '" data-ok="value" value="' + esc(o.value) + '" placeholder="提交值"><button type="button" class="text-btn danger" data-orm="' + i + '">移除</button></div>');
             });
             h.push('</div><button type="button" class="btn" id="add-option" style="margin-top:4px">添加选项</button>');
+        }
+        if (f.type === 'table') {
+            h.push('<label>子表列</label><div id="cols">');
+            (f.columns || []).forEach(function (c, ci) {
+                h.push('<div class="col-card"><div class="col-line">'
+                    + '<input type="text" data-ci="' + ci + '" data-ck="key" value="' + esc(c.key || '') + '" placeholder="列键">'
+                    + '<input type="text" data-ci="' + ci + '" data-ck="label" value="' + esc(c.label || '') + '" placeholder="列名">'
+                    + '<select data-ci="' + ci + '" data-ck="type">' + Object.keys(COLUMN_TYPE_LABELS).map(function (t) { return '<option value="' + t + '"' + (t === c.type ? ' selected' : '') + '>' + COLUMN_TYPE_LABELS[t] + '</option>'; }).join('') + '</select>'
+                    + '<label class="col-req"><input type="checkbox" data-ci="' + ci + '" data-ck="required"' + (c.required ? ' checked' : '') + '>必填</label>'
+                    + '<button type="button" class="text-btn danger" data-crm="' + ci + '">移除</button>'
+                    + '</div>');
+                if (c.type === 'select' || c.type === 'multiSelect') {
+                    h.push('<div class="col-opts">');
+                    (c.options || []).forEach(function (o, oi) {
+                        h.push('<div class="option-line"><input type="text" data-ci="' + ci + '" data-coi="' + oi + '" data-cok="label" value="' + esc(o.label) + '" placeholder="显示名"><input type="text" data-ci="' + ci + '" data-coi="' + oi + '" data-cok="value" value="' + esc(o.value) + '" placeholder="提交值"></div>');
+                    });
+                    h.push('<button type="button" class="text-btn" data-caddopt="' + ci + '">添加选项</button></div>');
+                }
+                h.push('</div>');
+            });
+            h.push('</div><button type="button" class="btn" id="add-col" style="margin-top:4px">添加列</button>');
         }
         // 默认值：user/department/multiSelect 不支持
         if (supportsDefault(f.type)) {
@@ -379,6 +448,46 @@
             f.options.push({ label: '选项' + (f.options.length + 1), value: 'opt' + (f.options.length + 1) });
             renderCanvas();
         });
+        // 子表列：键/列名/类型/必填/选项。改列键或类型后整表重绘，保持选项面板同步。
+        props.querySelectorAll('[data-ck]').forEach(function (input) {
+            var ci = +input.dataset.ci, ck = input.dataset.ck;
+            var ev = (input.tagName === 'SELECT' || input.type === 'checkbox') ? 'change' : 'input';
+            input.addEventListener(ev, function () {
+                var c = f.columns[ci];
+                if (ck === 'required') c.required = input.checked;
+                else c[ck] = input.value;
+                if (ck === 'type') { c.options = c.options || []; renderCanvas(); return; }
+                refreshLight(f);
+            });
+        });
+        props.querySelectorAll('[data-cok]').forEach(function (input) {
+            input.addEventListener('input', function () {
+                var c = f.columns[+input.dataset.ci];
+                var oi = +input.dataset.coi;
+                c.options[oi][input.dataset.cok] = input.value;
+                refreshLight(f);
+            });
+        });
+        props.querySelectorAll('[data-crm]').forEach(function (btn) {
+            btn.addEventListener('click', function () { f.columns.splice(+btn.dataset.crm, 1); renderCanvas(); });
+        });
+        props.querySelectorAll('[data-caddopt]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                var c = f.columns[+btn.dataset.caddopt];
+                c.options = c.options || [];
+                c.options.push({ label: '选项' + (c.options.length + 1), value: 'opt' + (c.options.length + 1) });
+                renderCanvas();
+            });
+        });
+        var addCol = props.querySelector('#add-col');
+        if (addCol) addCol.addEventListener('click', function () {
+            f.columns = f.columns || [];
+            var used = new Set(f.columns.map(function (c) { return c.key; }));
+            var n = f.columns.length + 1, key = 'col' + n;
+            while (used.has(key)) key = 'col' + (++n);
+            f.columns.push({ key: key, label: '列' + (f.columns.length + 1), type: 'text', required: false, options: [] });
+            renderCanvas();
+        });
     }
     function refreshLight(f) {
         $('#schema-json').textContent = JSON.stringify(JSON.parse(schemaText()), null, 2);
@@ -408,6 +517,7 @@
         $('#phone-body').innerHTML = h5.join('') || '<p class="empty">还没有字段。</p>';
     }
     function previewValue(f) {
+        if (f.type === 'table') return '子表（' + ((f.columns || []).length) + ' 列）';
         if (previewAccess === 'readonly') {
             var v = f.default;
             if (f.type === 'switch') return v === true ? '是' : '否';

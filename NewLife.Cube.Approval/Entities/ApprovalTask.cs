@@ -22,6 +22,7 @@ namespace Approval.Data.Entities;
 [BindIndex("IX_ApprovalTask_InstanceId_Round_NodeKey_Status", false, "InstanceId,Round,NodeKey,Status")]
 [BindIndex("IX_ApprovalTask_ProcessId_Status", false, "ProcessId,Status")]
 [BindIndex("IX_ApprovalTask_TenantId", false, "TenantId")]
+[BindIndex("IX_ApprovalTask_Status_DueTime", false, "Status,DueTime")]
 [BindTable("ApprovalTask", Description = "审批任务。办理人在到达节点时解析并固定", ConnName = "Approval", DbType = DatabaseType.None)]
 public partial class ApprovalTask : ITenantScope
 {
@@ -184,6 +185,30 @@ public partial class ApprovalTask : ITenantScope
     [DataObjectField(false, false, true, 0)]
     [BindColumn("UpdateTime", "更新时间", "")]
     public DateTime UpdateTime { get => _UpdateTime; set { if (OnPropertyChanging("UpdateTime", value)) { _UpdateTime = value; OnPropertyChanged("UpdateTime"); } } }
+
+    private DateTime _DueTime;
+    /// <summary>到期时间。小于 1900 的哨兵值表示无期限。</summary>
+    [DisplayName("到期时间")]
+    [Description("到期时间")]
+    [DataObjectField(false, false, true, 0)]
+    [BindColumn("DueTime", "到期时间", "")]
+    public DateTime DueTime { get => _DueTime; set { if (OnPropertyChanging("DueTime", value)) { _DueTime = value; OnPropertyChanged("DueTime"); } } }
+
+    private Boolean _IsOverdue;
+    /// <summary>是否已逾期。待办超过到期时间仍未处理时由超时扫描置位。</summary>
+    [DisplayName("是否逾期")]
+    [Description("是否逾期")]
+    [DataObjectField(false, false, false, 0)]
+    [BindColumn("IsOverdue", "是否已逾期", "")]
+    public Boolean IsOverdue { get => _IsOverdue; set { if (OnPropertyChanging("IsOverdue", value)) { _IsOverdue = value; OnPropertyChanged("IsOverdue"); } } }
+
+    private DateTime _OverdueRemindTime;
+    /// <summary>最近一次逾期提醒时间。小于 1900 的哨兵值表示尚未提醒。</summary>
+    [DisplayName("逾期提醒时间")]
+    [Description("逾期提醒时间")]
+    [DataObjectField(false, false, true, 0)]
+    [BindColumn("OverdueRemindTime", "逾期提醒时间", "")]
+    public DateTime OverdueRemindTime { get => _OverdueRemindTime; set { if (OnPropertyChanging("OverdueRemindTime", value)) { _OverdueRemindTime = value; OnPropertyChanged("OverdueRemindTime"); } } }
     #endregion
 
     #region 获取/设置 字段值
@@ -214,6 +239,9 @@ public partial class ApprovalTask : ITenantScope
             "HandleTime" => _HandleTime,
             "CreateTime" => _CreateTime,
             "UpdateTime" => _UpdateTime,
+            "DueTime" => _DueTime,
+            "IsOverdue" => _IsOverdue,
+            "OverdueRemindTime" => _OverdueRemindTime,
             _ => base[name]
         };
         set
@@ -240,6 +268,9 @@ public partial class ApprovalTask : ITenantScope
                 case "HandleTime": _HandleTime = value.ToDateTime(); break;
                 case "CreateTime": _CreateTime = value.ToDateTime(); break;
                 case "UpdateTime": _UpdateTime = value.ToDateTime(); break;
+                case "DueTime": _DueTime = value.ToDateTime(); break;
+                case "IsOverdue": _IsOverdue = value.ToBoolean(); break;
+                case "OverdueRemindTime": _OverdueRemindTime = value.ToDateTime(); break;
                 default: base[name] = value; break;
             }
         }
@@ -386,6 +417,15 @@ public partial class ApprovalTask : ITenantScope
         /// <summary>更新时间</summary>
         public static readonly Field UpdateTime = FindByName("UpdateTime");
 
+        /// <summary>到期时间</summary>
+        public static readonly Field DueTime = FindByName("DueTime");
+
+        /// <summary>是否逾期</summary>
+        public static readonly Field IsOverdue = FindByName("IsOverdue");
+
+        /// <summary>逾期提醒时间</summary>
+        public static readonly Field OverdueRemindTime = FindByName("OverdueRemindTime");
+
         static Field FindByName(String name) => Meta.Table.FindByName(name)!;
     }
 
@@ -451,6 +491,15 @@ public partial class ApprovalTask : ITenantScope
 
         /// <summary>更新时间</summary>
         public const String UpdateTime = "UpdateTime";
+
+        /// <summary>到期时间</summary>
+        public const String DueTime = "DueTime";
+
+        /// <summary>是否逾期</summary>
+        public const String IsOverdue = "IsOverdue";
+
+        /// <summary>逾期提醒时间</summary>
+        public const String OverdueRemindTime = "OverdueRemindTime";
     }
     #endregion
 }

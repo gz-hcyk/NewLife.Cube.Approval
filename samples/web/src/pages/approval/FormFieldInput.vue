@@ -74,6 +74,15 @@
     :disabled="disabled || field.access === 'readonly'"
     @update:model-value="emitBool"
   />
+  <sub-table-field
+    v-else-if="field.type === 'table'"
+    :field="field"
+    :model-value="tableValue"
+    :disabled="disabled || field.access === 'readonly'"
+    :people="people"
+    :departments="departments"
+    @update:model-value="emitTable"
+  />
   <t-input
     v-else
     :model-value="textValue"
@@ -87,6 +96,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { DesignField } from './formField';
+import SubTableField from './SubTableField.vue';
 
 const props = defineProps<{
   field: DesignField;
@@ -111,6 +121,7 @@ const numberValue = computed(() => {
 });
 const boolValue = computed(() => props.modelValue === true);
 const arrayValue = computed(() => (Array.isArray(props.modelValue) ? props.modelValue.map((item) => String(item)) : []));
+const tableValue = computed(() => (Array.isArray(props.modelValue) ? props.modelValue : []));
 
 function emitText(value: unknown) {
   emit('update:modelValue', value == null ? '' : String(value));
@@ -122,6 +133,9 @@ function emitBool(value: unknown) {
   emit('update:modelValue', value === true);
 }
 function emitArray(value: unknown) {
+  emit('update:modelValue', Array.isArray(value) ? value : []);
+}
+function emitTable(value: unknown) {
   emit('update:modelValue', Array.isArray(value) ? value : []);
 }
 </script>

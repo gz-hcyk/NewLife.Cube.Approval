@@ -378,6 +378,15 @@
             });
             modeSel.addEventListener('change', function () { updateProperties(el, { 'approval:mode': modeSel.value }); setDirty(true); });
             panelForm.appendChild(fieldWrap('处理方式', modeSel));
+
+            var timeoutInput = h('input', { type: 'number', value: String(Number(attrsOf(bo)['approval:timeout'] || 0)) });
+            timeoutInput.addEventListener('change', function () {
+                var v = parseInt(timeoutInput.value, 10) || 0;
+                updateProperties(el, { 'approval:timeout': v === 0 ? undefined : String(v) });
+                setDirty(true);
+            });
+            panelForm.appendChild(fieldWrap('办理时限（分钟）', timeoutInput));
+            panelForm.appendChild(h('p', { class: 'ab-hint', text: '0 表示沿用流程默认时限，-1 表示不限时；超时仅逾期提醒，不自动通过或驳回。' }));
         }
 
         if (type === 'approve' || type === 'cc') {
@@ -399,7 +408,8 @@
         ['subjectCounselor', '该生辅导员'],
         ['starterPick', '发起人自选'],
         ['formContact', '表单内联系人'],
-        ['roleDept', '角色与部门交集']
+        ['roleDept', '角色与部门交集'],
+        ['expression', '表达式办理人']
     ];
 
     function renderAssigneeEditor(el, bo) {
@@ -483,6 +493,17 @@
                 });
                 detail.appendChild(fieldWrap('表单字段', fieldSel));
             }
+            if (t === 'expression') {
+                var exprInput = h('textarea', { rows: '3', placeholder: '表达式返回用户编号，例如 approverId 或 [approverId, deputyId]' });
+                exprInput.value = assignee.expr || '';
+                exprInput.addEventListener('change', function () {
+                    if (exprInput.value.trim()) assignee.expr = exprInput.value.trim();
+                    else delete assignee.expr;
+                    write();
+                });
+                detail.appendChild(fieldWrap('办理人表达式', exprInput));
+                detail.appendChild(h('p', { class: 'ab-hint', text: '纯表达式，不能查库；返回用户编号（单个、数组或逗号分隔）。' }));
+            }
             if (t === 'applicant' || t === 'initiator') {
                 detail.appendChild(h('p', { class: 'ab-hint', text: t === 'initiator'
                     ? '「发起人」办理：待办派给发起操作人（代发起时为代发起人，不读业务主体）。'
@@ -500,6 +521,8 @@
             if (assignee.type !== 'role' && assignee.type !== 'roleDept') assignee.roleIds = [];
             if (assignee.type !== 'deptMember' && assignee.type !== 'roleDept') assignee.departmentId = 0;
             if (assignee.type !== 'formContact') delete assignee.field;
+            if (assignee.type !== 'expression') delete assignee.expr;
+            else if (!assignee.expr) assignee.expr = '';
             write();
             renderDetail();
         });
@@ -566,6 +589,10 @@
     }
     function captionOf(condition) {
         if (!condition) return '';
+        if (condition.expr && String(condition.expr).trim()) {
+            var exprText = String(condition.expr).trim().replace(/\s+/g, ' ');
+            return exprText.length > 24 ? exprText.slice(0, 23) + '…' : exprText;
+        }
         var logic = String(condition.logic || '').toLowerCase();
         if (logic === 'and' || logic === 'or') {
             var parts = (condition.items || []).map(captionOf).filter(Boolean);
@@ -618,8 +645,11 @@
         var condition = readCondition(bo);
         var logic = 'single';
         if (condition) {
-            var cl = String(condition.logic || '').toLowerCase();
-            if (cl === 'and' || cl === 'or') logic = cl;
+            if (condition.expr && String(condition.expr).trim()) logic = 'expr';
+            else {
+                var cl = String(condition.logic || '').toLowerCase();
+                if (cl === 'and' || cl === 'or') logic = cl;
+            }
         }
         if (isDefault) {
             panelForm.appendChild(h('p', { class: 'ab-hint', text: '默认出线不需要条件。' }));
@@ -629,7 +659,7 @@
         var logicWrap = h('div', { class: 'ab-field' });
         logicWrap.appendChild(h('label', { text: '条件写法' }));
         var logicSel = h('select');
-        [['single', '单条件'], ['and', '全部满足（且）'], ['or', '任一满足（或）']].forEach(function (opt) {
+        [['single', '单条件'], ['and', '全部满足（且）'], ['or', '任一满足（或）'], ['expr', '表达式']].forEach(function (opt) {
             logicSel.appendChild(h('option', { value: opt[0], selected: logic === opt[0], text: opt[1] }));
         });
         logicWrap.appendChild(logicSel);
@@ -641,7 +671,8 @@
         function currentModel() {
             if (!condition) return logic === 'single'
                 ? { field: '', op: 'eq', value: '' }
-                : { items: [{ field: '', op: 'eq', value: '' }, { field: '', op: 'eq', value: '' }] };
+                : logic === 'expr' ? { expr: '' } : { items: [{ field: '', op: 'eq', value: '' }, { field: '', op: 'eq', value: '' }] };
+            if (logic === 'expr') return { expr: String(condition.expr || '') };
             if (logic === 'single') {
                 if (Array.isArray(condition.items)) {
                     return condition.items[0] || { field: '', op: 'eq', value: '' };
@@ -663,6 +694,10 @@
 
         function buildPayload() {
             var model = currentModel();
+            if (logic === 'expr') {
+                var text = String(model.expr || '').trim();
+                return text ? { expr: text } : null;
+            }
             if (logic === 'single') {
                 if (!model.field) return null;
                 var op = model.op || 'eq';
@@ -695,6 +730,15 @@
                     sel.appendChild(h('option', { value: o[0], selected: (value || 'eq') === o[0], text: o[1] }));
                 });
                 return sel;
+            }
+
+            if (logic === 'expr') {
+                var exprInput = h('textarea', { rows: '3', placeholder: "例如 days >= 3 && leaveType == 'personal'" });
+                exprInput.value = model.expr || '';
+                exprInput.addEventListener('change', function () { model.expr = exprInput.value; writeCondition(buildPayload()); });
+                condWrap.appendChild(fieldWrap('表达式', exprInput));
+                condWrap.appendChild(h('p', { class: 'ab-hint', text: '可引用表单字段与 applicant / initiator / instance；支持 IF、AND、OR、INCLUDES、DAYS、SUM 等函数。' }));
+                return;
             }
 
             if (logic === 'single') {
@@ -746,7 +790,10 @@
             var old = condition;
             if (logic === 'single') {
                 if (old && Array.isArray(old.items)) condition = old.items[0] || null;
+                else if (old && old.expr) condition = null;
                 else condition = old;
+            } else if (logic === 'expr') {
+                condition = { expr: old && old.expr ? old.expr : '' };
             } else {
                 condition = { logic: logic, items: [old && old.field ? old : { field: '', op: 'eq', value: '' }, { field: '', op: 'eq', value: '' }] };
             }
@@ -755,7 +802,7 @@
         });
 
         // 面板重绘后保持条件对象与当前逻辑形态一致
-        if (logic !== 'single' && condition && !condition.items && condition.field) {
+        if (logic !== 'single' && logic !== 'expr' && condition && !condition.items && condition.field) {
             condition = { logic: logic, items: [condition] };
         }
 

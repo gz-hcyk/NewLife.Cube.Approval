@@ -149,3 +149,43 @@ public enum ApproveMode
     [Description("依次审批")]
     Sequential = 3,
 }
+
+/// <summary>流程管理数据范围的授权主体类型。按用户、角色或部门给流程配置可见范围。</summary>
+public enum ProcessAdminSubject
+{
+    /// <summary>用户。</summary>
+    [Description("用户")]
+    User = 1,
+
+    /// <summary>角色。</summary>
+    [Description("角色")]
+    Role = 2,
+
+    /// <summary>部门。</summary>
+    [Description("部门")]
+    Department = 3,
+}
+
+/// <summary>流程管理数据范围。决定配置主体能看到哪些流程实例。</summary>
+public enum ProcessDataScope
+{
+    /// <summary>全部。</summary>
+    [Description("全部")]
+    All = 1,
+
+    /// <summary>本部门及下属部门。</summary>
+    [Description("本部门及下属部门")]
+    DepartmentAndChildren = 2,
+
+    /// <summary>本部门。</summary>
+    [Description("本部门")]
+    Department = 3,
+
+    /// <summary>仅本人。本人发起或参与过审批的实例。</summary>
+    [Description("仅本人")]
+    Self = 4,
+
+    /// <summary>指定部门。只匹配指定部门本身，不含下级。</summary>
+    [Description("指定部门")]
+    SpecifiedDepartments = 5,
+}

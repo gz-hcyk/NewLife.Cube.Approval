@@ -413,7 +413,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="dash">
     <!-- ===== 审批 KPI：来自后端注册的 IWidget（/api/Admin/Index/Dashboard 的 kpis） ===== -->
-    <t-row v-if="approvalKpis.length" :gutter="[16, 16]" class="row-container dash-approval-kpis">
+    <t-row v-if="approvalKpis.length" :gutter="[16, 16]" class="dash-approval-kpis">
       <t-col v-for="item in approvalKpis" :key="item.name" :xs="8" :xl="4">
         <t-card
           :bordered="false"
@@ -430,7 +430,7 @@ onBeforeUnmount(() => {
     </t-row>
 
     <!-- ===== TopPanel：顶部 KPI 卡（首张品牌反色） ===== -->
-    <t-row :gutter="[16, 16]">
+    <t-row :gutter="[16, 16]" class="row-container">
       <t-col v-for="(item, index) in panelList" :key="item.title" :xs="6" :xl="3">
         <t-card
           :bordered="false"
@@ -540,13 +540,18 @@ onBeforeUnmount(() => {
 .dash {
   display: flex;
   flex-direction: column;
+  gap: 16px;
 }
 .row-container {
-  margin-top: 16px;
+  margin-top: 0;
 }
 
 /* ===== 审批 KPI 卡（后端 IWidget） ===== */
+.dash-approval-kpis {
+  margin-top: 0;
+}
 .dash-kpi {
+  height: 100%;
   cursor: pointer;
 }
 .dash-kpi :deep(.t-card__title) {

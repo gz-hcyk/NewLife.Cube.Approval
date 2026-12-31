@@ -1,3 +1,5 @@
+using Approval.Data;
+
 namespace Approval.Web.Areas.Approval;
 
 /// <summary>发起请求。本人发起不需要学生编号；代发起必须选择学生。</summary>
@@ -140,6 +142,16 @@ public class ReadInput
     public String? RequestId { get; set; }
 }
 
+/// <summary>办理人接收待办。</summary>
+public class ReceiveInput
+{
+    /// <summary>任务编号。</summary>
+    public String? TaskId { get; set; }
+
+    /// <summary>幂等请求号。</summary>
+    public String? RequestId { get; set; }
+}
+
 /// <summary>保存表单或流程草稿。</summary>
 public class DesignInput
 {
@@ -191,4 +203,103 @@ public class DelegationCancelInput
 {
     /// <summary>委托编号。框架 PrincipalAgent.Id。</summary>
     public Int32 Id { get; set; }
+}
+
+/// <summary>流程管理设置：给流程保存一条数据范围规则。</summary>
+public class ProcessAdminInput
+{
+    /// <summary>流程编号。</summary>
+    public Int32 ProcessId { get; set; }
+
+    /// <summary>授权主体类型。1=用户 2=角色 3=部门。</summary>
+    public Int32 SubjectType { get; set; }
+
+    /// <summary>授权主体编号。</summary>
+    public Int32 SubjectId { get; set; }
+
+    /// <summary>数据范围。1=全部 2=本部门及下属部门 3=本部门 4=仅本人 5=指定部门。</summary>
+    public Int32 DataScope { get; set; }
+
+    /// <summary>指定部门编号列表，仅数据范围为 5 时有效。</summary>
+    public List<Int32>? DepartmentIds { get; set; }
+}
+
+/// <summary>删除流程管理设置。</summary>
+public class ProcessAdminDeleteInput
+{
+    /// <summary>规则编号。</summary>
+    public Int32 Id { get; set; }
+}
+
+/// <summary>办理台通用查询参数。各列表端点可选传入，不传时行为与旧版一致。</summary>
+/// <remarks>
+/// 流程名称、标题、发起人、发起部门、发起时间范围、当前办理人、流程状态；
+/// 文本条件一律包含匹配，用户/部门也可用编号精确指定。
+/// </remarks>
+public class RuntimeQueryInput
+{
+    /// <summary>流程编号。</summary>
+    public Int32? ProcessId { get; set; }
+
+    /// <summary>流程名称关键字。</summary>
+    public String? ProcessName { get; set; }
+
+    /// <summary>标题关键字。</summary>
+    public String? Title { get; set; }
+
+    /// <summary>发起人编号。</summary>
+    public Int32? InitiatorId { get; set; }
+
+    /// <summary>发起人姓名关键字。</summary>
+    public String? Initiator { get; set; }
+
+    /// <summary>发起部门编号。</summary>
+    public Int32? DepartmentId { get; set; }
+
+    /// <summary>发起部门名称关键字。</summary>
+    public String? Department { get; set; }
+
+    /// <summary>发起时间起（含）。</summary>
+    public DateTime? Start { get; set; }
+
+    /// <summary>发起时间止（含）。只给日期时按当天结束。</summary>
+    public DateTime? End { get; set; }
+
+    /// <summary>流程状态（InstanceStatus）。</summary>
+    public Int32? Status { get; set; }
+
+    /// <summary>当前办理人编号。</summary>
+    public Int32? AssigneeId { get; set; }
+
+    /// <summary>当前办理人姓名关键字。</summary>
+    public String? Assignee { get; set; }
+
+    /// <summary>指定办理人编号：匹配任意历史任务（含已办 / 转办），不要求仍在待处理。</summary>
+    public Int32? HandlerId { get; set; }
+
+    /// <summary>指定办理人姓名关键字（登录名或显示名包含）。</summary>
+    public String? Handler { get; set; }
+
+    /// <summary>是否只看逾期（true）/只看未逾期（false）。空表示不过滤。</summary>
+    public Boolean? Overdue { get; set; }
+
+    /// <summary>转为查询对象。</summary>
+    public ApprovalQuery ToQuery() => new()
+    {
+        ProcessId = ProcessId,
+        ProcessName = ProcessName,
+        Title = Title,
+        InitiatorId = InitiatorId,
+        Initiator = Initiator,
+        DepartmentId = DepartmentId,
+        Department = Department,
+        Start = Start,
+        End = End,
+        Status = Status,
+        AssigneeId = AssigneeId,
+        Assignee = Assignee,
+        HandlerId = HandlerId,
+        Handler = Handler,
+        Overdue = Overdue,
+    };
 }

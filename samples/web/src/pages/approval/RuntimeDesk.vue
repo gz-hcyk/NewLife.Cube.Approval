@@ -3,7 +3,7 @@
     <template #actions>
       <t-button theme="primary" @click="openStart">发起申请</t-button>
     </template>
-    <t-tabs v-model="tab" @change="loadList">
+    <t-tabs v-model="tab" @change="onTabChange">
       <t-tab-panel value="inbox" label="待办" />
       <t-tab-panel value="cc" label="抄送" />
       <t-tab-panel value="done" label="已办" />
@@ -12,15 +12,80 @@
     </t-tabs>
     <div v-if="tab === 'search'" class="search-bar">
       <t-input v-model="keyword" placeholder="按事由检索，例如回家" />
-      <t-button theme="primary" @click="runSearch">检索</t-button>
+      <t-button theme="primary" @click="runSearch()">检索</t-button>
     </div>
+    <!-- 通用查询栏：待办 / 抄送 / 已办 / 草稿 / 检索 五个页签共用；检索页签另有关键字事由栏 -->
+    <t-form
+      class="query-bar"
+      layout="inline"
+      :data="query"
+      @submit="onQuerySearch"
+    >
+      <t-form-item label="流程">
+        <t-select
+          v-model="query.processId"
+          :options="processOptions"
+          filterable
+          clearable
+          placeholder="全部流程"
+          style="width: 160px"
+        />
+      </t-form-item>
+      <t-form-item label="标题">
+        <t-input v-model="query.title" clearable placeholder="按标题查询" style="width: 150px" @enter="onQuerySearch" />
+      </t-form-item>
+      <t-form-item label="发起人">
+        <t-input v-model="query.initiator" clearable placeholder="姓名或登录名" style="width: 130px" @enter="onQuerySearch" />
+      </t-form-item>
+      <t-form-item label="发起部门">
+        <t-select
+          v-model="query.departmentId"
+          :options="deptSelectOptions"
+          filterable
+          clearable
+          placeholder="全部部门"
+          style="width: 150px"
+        />
+      </t-form-item>
+      <t-form-item label="发起时间">
+        <t-date-range-picker
+          v-model="query.startRange"
+          enable-time-picker
+          allow-input
+          clearable
+          placeholder="开始 ~ 结束"
+          style="width: 320px"
+        />
+      </t-form-item>
+      <t-form-item label="当前办理人">
+        <t-input v-model="query.assignee" clearable placeholder="姓名或登录名" style="width: 130px" @enter="onQuerySearch" />
+      </t-form-item>
+      <t-form-item label="指定办理人">
+        <t-input v-model="query.handler" clearable placeholder="含历史办理，姓名或登录名" style="width: 190px" @enter="onQuerySearch" />
+      </t-form-item>
+      <t-form-item label="流程状态">
+        <t-select v-model="query.status" :options="queryStatusOptions" clearable placeholder="全部状态" style="width: 120px" />
+      </t-form-item>
+      <t-form-item label="逾期">
+        <t-select v-model="query.overdue" :options="overdueOptions" clearable placeholder="全部" style="width: 110px" />
+      </t-form-item>
+      <t-form-item>
+        <t-space>
+          <t-button theme="primary" type="submit" :loading="loading">查询</t-button>
+          <t-button theme="default" @click="onQueryReset">重置</t-button>
+        </t-space>
+      </t-form-item>
+    </t-form>
     <t-table
       v-if="tab === 'search'"
       row-key="instanceId"
       :data="searchRows"
       :columns="searchColumns"
       :loading="loading"
+      :pagination="pagination"
+      disable-data-page
       hover
+      @page-change="onPageChange"
       @row-click="onSearchRow"
     />
     <t-table
@@ -29,9 +94,24 @@
       :data="displayRows"
       :columns="tab === 'drafts' ? draftColumns : columns"
       :loading="loading"
+      :pagination="pagination"
+      disable-data-page
       hover
+      @page-change="onPageChange"
       @row-click="onRow"
-    />
+    >
+      <template #handleStatus="{ row }">
+        <span>{{ row.handleStatus || '—' }}</span>
+        <t-link
+          v-if="tab === 'inbox' && row.handleStatus === '未接收'"
+          theme="primary"
+          style="margin-left: 6px"
+          @click.stop="receiveTask(row)"
+        >
+          接收
+        </t-link>
+      </template>
+    </t-table>
 
     <t-drawer v-model:visible="detailOpen" :header="detail?.title || '审批详情'" size="720px" :footer="false" :close-btn="true">
       <template v-if="detail">
@@ -43,12 +123,23 @@
         >
           您正在代办 {{ activeTask.agentOfName || '委托人' }} 的任务，办理记录会标注代办身份。
         </t-alert>
+        <t-alert
+          v-if="activeTask?.isOverdue"
+          theme="error"
+          class="agent-banner"
+          :close="false"
+        >
+          本条待办已逾期{{ activeTask.dueTime ? `（到期时间 ${activeTask.dueTime.slice(0, 16)}）` : '' }}，请尽快处理。
+        </t-alert>
         <t-descriptions :column="2" item-layout="horizontal">
           <t-descriptions-item label="状态">{{ instanceStatus(detail.status) }}</t-descriptions-item>
           <t-descriptions-item label="轮次">{{ detail.round }}</t-descriptions-item>
           <t-descriptions-item label="发起人">{{ detail.userName }}</t-descriptions-item>
           <t-descriptions-item label="业务主体">{{ detail.subjectName }}</t-descriptions-item>
           <t-descriptions-item label="代发起人">{{ detail.proxyName || '无' }}</t-descriptions-item>
+          <t-descriptions-item v-if="activeTask?.dueTime" label="办理时限">
+            {{ activeTask.isOverdue ? '已逾期' : '未逾期' }}（{{ activeTask.dueTime.slice(0, 16) }} 到期）
+          </t-descriptions-item>
         </t-descriptions>
         <h4 class="block-title">表单</h4>
         <t-form label-width="96px">
@@ -70,8 +161,8 @@
         <div class="actions">
           <t-button v-if="activeTask" theme="primary" @click="agree">同意</t-button>
           <t-button v-if="activeTask" theme="danger" variant="outline" @click="rejectOpen = true">驳回</t-button>
-          <t-button v-if="activeTask" variant="outline" @click="transferOpen = true">转办</t-button>
-          <t-button v-if="activeTask" variant="outline" @click="addSignOpen = true">加签</t-button>
+          <t-button v-if="activeTask" variant="outline" @click="openTransfer">转办</t-button>
+          <t-button v-if="activeTask" variant="outline" @click="openAddSign">加签</t-button>
           <t-button v-if="ccTask" theme="primary" @click="markRead">已阅</t-button>
           <t-button v-if="canWithdraw" variant="outline" @click="withdrawOpen = true">撤回</t-button>
           <t-button v-if="canResubmit" theme="primary" @click="openResubmit">重新提交</t-button>
@@ -108,13 +199,39 @@
         </t-form-item>
         <t-form-item label="学生">
           <t-input v-if="!start.proxy" :value="meLabel" disabled />
-          <t-select v-else v-model="start.subjectUserId" :options="studentOptions" placeholder="必须选择学生" />
+          <t-select
+            v-else
+            v-model="start.subjectUserId"
+            :options="studentOptions"
+            placeholder="必须选择学生"
+            filterable
+            :filter="() => true"
+            :loading="peopleLoading"
+            @search="onPeopleSearch"
+          />
         </t-form-item>
         <t-form-item v-if="counselorAccess !== 'hidden'" label="该生辅导员">
-          <t-select v-model="start.counselorUserId" :options="userOptions" placeholder="按学生选择辅导员" :disabled="counselorAccess === 'readonly'" />
+          <t-select
+            v-model="start.counselorUserId"
+            :options="userOptions"
+            placeholder="按学生选择辅导员"
+            :disabled="counselorAccess === 'readonly'"
+            filterable
+            :filter="() => true"
+            :loading="peopleLoading"
+            @search="onPeopleSearch"
+          />
         </t-form-item>
         <t-form-item v-for="pick in picks" :key="pick.nodeKey" :label="pick.name || '发起人自选'">
-          <t-select v-model="pickUsers[pick.nodeKey]" :options="userOptions" placeholder="选择办理人" />
+          <t-select
+            v-model="pickUsers[pick.nodeKey]"
+            :options="userOptions"
+            placeholder="选择办理人"
+            filterable
+            :filter="() => true"
+            :loading="peopleLoading"
+            @search="onPeopleSearch"
+          />
         </t-form-item>
         <t-form-item v-for="field in visibleStartFields" :key="field.key" :label="field.label">
           <div class="field-cell">
@@ -155,12 +272,28 @@
     </t-dialog>
 
     <t-dialog v-model:visible="transferOpen" header="转办" @confirm="transfer">
-      <t-select v-model="transferUserId" :options="transferOptions" placeholder="选择另一名用户" />
+      <t-select
+        v-model="transferUserId"
+        :options="transferOptions"
+        placeholder="选择另一名用户"
+        filterable
+        :filter="() => true"
+        :loading="peopleLoading"
+        @search="onPeopleSearch"
+      />
       <t-textarea v-model="transferComment" class="gap" placeholder="转办说明" />
     </t-dialog>
 
     <t-dialog v-model:visible="addSignOpen" header="向后加签" @confirm="addSign">
-      <t-select v-model="addSignUserId" :options="transferOptions" placeholder="选择加签人" />
+      <t-select
+        v-model="addSignUserId"
+        :options="transferOptions"
+        placeholder="选择加签人"
+        filterable
+        :filter="() => true"
+        :loading="peopleLoading"
+        @search="onPeopleSearch"
+      />
       <t-textarea v-model="addSignComment" class="gap" placeholder="加签说明" />
     </t-dialog>
 
@@ -179,6 +312,7 @@ import FlowChart from './FlowChart.vue';
 import FormFieldInput from './FormFieldInput.vue';
 import type { DesignField } from './formField';
 import { evaluateForm } from './exprEval';
+import { searchCandidates } from './candidates';
 import { edgeCaption, instanceMarks, type ChartEdge, type ChartNode, type NodeMark } from './flowChart';
 
 defineProps<{ area?: string; controller?: string; title?: string }>();
@@ -196,6 +330,22 @@ interface TaskRow {
   title: string;
   kind: number;
   createTime?: string;
+  processId?: number;
+  processName?: string;
+  initiatorId?: number;
+  initiatorName?: string;
+  departmentId?: number;
+  departmentName?: string;
+  startTime?: string;
+  instanceStatus?: number;
+  instanceStatusName?: string;
+  dueTime?: string;
+  isOverdue?: boolean;
+  overdueRemindTime?: string;
+  currentNode?: string;
+  currentAssigneeNames?: string[];
+  handleStatus?: string;
+  isReceived?: boolean;
 }
 interface HistoryRow {
   action: string;
@@ -253,11 +403,22 @@ interface DraftRow {
   round: number;
   subjectName: string;
   version: number;
+  status?: number;
+  processId?: number;
+  processName?: string;
+  userId?: number;
+  userName?: string;
+  departmentId?: number;
+  departmentName?: string;
+  startTime?: string;
+  currentNode?: string;
+  currentAssigneeNames?: string;
 }
 interface Person {
   id: number;
   name: string;
   displayName: string;
+  departmentId?: number;
 }
 interface ProcessOption {
   id: number;
@@ -308,8 +469,80 @@ const addSignUserId = ref<number | undefined>();
 const addSignComment = ref('');
 const me = ref<Person | null>(null);
 const people = ref<Person[]>([]);
+const peopleLoading = ref(false);
+// 候选名单是否真的可用（256 选人特权位决定）。未授位时接口 403，下拉退化为空。
+const candidatesReady = ref(false);
+const pagination = ref({
+  current: 1,
+  pageSize: 20,
+  total: 0,
+  showPageSize: true,
+  pageSizeOptions: [10, 20, 50, 100],
+});
 const departments = ref<{ id: number; name: string }[]>([]);
 const processes = ref<ProcessOption[]>([]);
+
+/** 通用查询栏条件。四个页签共用，切页签时不重置；点「查询」后生效，重置清空。 */
+const query = ref({
+  processId: undefined as number | undefined,
+  title: '',
+  initiator: '',
+  departmentId: undefined as number | undefined,
+  startRange: [] as string[],
+  assignee: '',
+  handler: '',
+  status: undefined as number | undefined,
+  overdue: undefined as boolean | undefined,
+});
+/** 查询栏用到的流程与部门选项，首次进入时加载；部门接口失败不影响查询。 */
+async function ensureQueryLookups() {
+  if (!processes.value.length) {
+    try {
+      processes.value = (await unwrap(getApi<ProcessOption[]>('/Approval/Runtime/Processes'))) || [];
+    } catch {
+      processes.value = [];
+    }
+  }
+  if (!departments.value.length) {
+    try {
+      departments.value = (await unwrap(getApi<{ id: number; name: string }[]>('/Approval/Runtime/Departments'))) || [];
+    } catch {
+      departments.value = [];
+    }
+  }
+}
+const deptSelectOptions = computed(() => departments.value.map((d) => ({ label: d.name, value: d.id })));
+const queryStatusOptions = computed(() => {
+  const base = [
+    { label: '审批中', value: 1 },
+    { label: '已通过', value: 2 },
+    { label: '已驳回', value: 3 },
+    { label: '已取消', value: 4 },
+    { label: '已终止', value: 5 },
+    { label: '待补充', value: 6 },
+  ];
+  if (tab.value === 'drafts') return [{ label: '草稿', value: 0 }, ...base];
+  return base;
+});
+/** 把查询栏条件转成接口参数（空值不传）。 */
+function queryParams(): Record<string, unknown> {
+  const q = query.value;
+  const params: Record<string, unknown> = {};
+  if (q.processId) params.processId = q.processId;
+  if (q.title.trim()) params.title = q.title.trim();
+  if (q.initiator.trim()) params.initiator = q.initiator.trim();
+  if (q.departmentId) params.departmentId = q.departmentId;
+  if (q.assignee.trim()) params.assignee = q.assignee.trim();
+  if (q.handler.trim()) params.handler = q.handler.trim();
+  if (q.status !== undefined && q.status !== null) params.status = q.status;
+  if (q.overdue !== undefined && q.overdue !== null) params.overdue = q.overdue;
+  const range = q.startRange;
+  if (Array.isArray(range) && range.length === 2) {
+    if (range[0]) params.start = range[0];
+    if (range[1]) params.end = range[1];
+  }
+  return params;
+}
 const start = ref({
   processId: undefined as number | undefined,
   proxy: false,
@@ -320,28 +553,49 @@ const start = ref({
 
 const columns = [
   { colKey: 'title', title: '标题' },
-  { colKey: 'nodeName', title: '节点' },
-  { colKey: 'assigneeName', title: '办理人' },
+  { colKey: 'processName', title: '流程' },
+  { colKey: 'initiatorName', title: '发起人' },
+  { colKey: 'startTime', title: '发起时间' },
+  { colKey: 'currentNode', title: '当前节点' },
+  { colKey: 'currentAssigneeText', title: '当前办理人' },
+  { colKey: 'handleStatus', title: '办理状态' },
   { colKey: 'agentText', title: '归属' },
-  { colKey: 'statusText', title: '状态' },
+  { colKey: 'statusText', title: '任务状态' },
+  { colKey: 'dueText', title: '时限' },
 ];
 const draftColumns = [
   { colKey: 'title', title: '标题' },
+  { colKey: 'processName', title: '流程' },
   { colKey: 'subjectName', title: '业务主体' },
   { colKey: 'round', title: '轮次' },
+  { colKey: 'startTime', title: '发起时间' },
+  { colKey: 'statusText', title: '状态' },
 ];
 const searchColumns = [
   { colKey: 'title', title: '标题' },
   { colKey: 'value', title: '事由' },
   { colKey: 'statusText', title: '状态' },
 ];
+const overdueOptions = [
+  { label: '已逾期', value: true },
+  { label: '未逾期', value: false },
+];
+/** 待办时限文本：逾期显示红标，到期时间只显示到分钟；无期限显示短横线。 */
+function dueText(row: TaskRow) {
+  if (row.isOverdue) return row.dueTime ? `已逾期（${row.dueTime.slice(0, 16)}）` : '已逾期';
+  return row.kind === 1 && row.dueTime ? row.dueTime.slice(0, 16) : '-';
+}
 const displayRows = computed(() => (tab.value === 'drafts'
-  ? drafts.value
+  ? drafts.value.map((row) => ({ ...row, statusText: row.status === 6 ? '待补充' : instanceStatus(row.status ?? 0), dueText: '-' }))
   : rows.value.map((row) => ({
       ...row,
       // 代办的任务归属人仍是原办理人，用「代 X 办」标出来，避免误当成自己的单
       agentText: row.agentOf && row.agentOf > 0 ? `代${row.agentOfName || row.agentOf}办` : '本人',
       statusText: taskStatus(row.status),
+      dueText: dueText(row),
+      startTime: row.startTime ? row.startTime.slice(0, 16) : '',
+      currentNode: row.currentNode || '—',
+      currentAssigneeText: row.currentAssigneeNames?.length ? row.currentAssigneeNames.join('、') : '—',
     }))));
 const searchRows = computed(() => hits.value.map((hit) => ({ ...hit, statusText: instanceStatus(hit.status) })));
 const meLabel = computed(() => me.value?.displayName || me.value?.name || '');
@@ -375,6 +629,7 @@ function normalizeField(field: Partial<FieldRule>): FieldRule {
     visible: field.visible,
     requiredWhen: field.requiredWhen,
     default: field.default,
+    columns: field.columns || [],
   };
 }
 const handleFields = computed(() => {
@@ -515,17 +770,109 @@ async function loadList() {
   loading.value = true;
   try {
     if (!me.value) me.value = await unwrap(getApi<Person>('/Approval/Runtime/Me'));
-    if (tab.value === 'drafts') {
-      drafts.value = (await unwrap(getApi<DraftRow[]>('/Approval/Runtime/Drafts'))) || [];
-    } else {
-      const path = tab.value === 'done' ? '/Approval/Runtime/Done' : tab.value === 'cc' ? '/Approval/Runtime/Cc' : '/Approval/Runtime/Inbox';
-      rows.value = (await unwrap(getApi<TaskRow[]>(path))) || [];
-    }
+    const params: Record<string, unknown> = {
+      pageIndex: pagination.value.current,
+      pageSize: pagination.value.pageSize,
+      ...queryParams(),
+    };
+    const path = tab.value === 'drafts'
+      ? '/Approval/Runtime/Drafts'
+      : tab.value === 'done'
+        ? '/Approval/Runtime/Done'
+        : tab.value === 'cc' ? '/Approval/Runtime/Cc' : '/Approval/Runtime/Inbox';
+    const env = await getApi<(TaskRow | DraftRow)[]>(path, params);
+    if (env.code !== 0) throw new Error(env.message || '请求失败');
+    const list = env.data || [];
+    const page = (env as unknown as { page?: { totalCount?: number } }).page;
+    pagination.value.total = Number(page?.totalCount ?? list.length);
+    if (tab.value === 'drafts') drafts.value = list as DraftRow[];
+    else rows.value = list as TaskRow[];
   } catch (error) {
     tell(error);
   } finally {
     loading.value = false;
   }
+}
+
+/** 办理人接收待办：只写接收标记，不推进流程；成功后刷新列表的办理状态。 */
+async function receiveTask(row: TaskRow) {
+  if (!row.id) return;
+  try {
+    await unwrap(postApi('/Approval/Runtime/Receive', { taskId: row.id, requestId: requestId() }));
+    MessagePlugin.success('已接收');
+    await loadList();
+  } catch (error) {
+    tell(error);
+  }
+}
+
+function onQuerySearch() {
+  pagination.value.current = 1;
+  if (tab.value === 'search') void runSearch();
+  else void loadList();
+}
+
+function onQueryReset() {
+  query.value = {
+    processId: undefined,
+    title: '',
+    initiator: '',
+    departmentId: undefined,
+    startRange: [],
+    assignee: '',
+    handler: '',
+    status: undefined,
+    overdue: undefined,
+  };
+  pagination.value.current = 1;
+  if (tab.value === 'search') {
+    if (keyword.value.trim()) void runSearch();
+  } else {
+    void loadList();
+  }
+}
+
+function onTabChange() {
+  pagination.value.current = 1;
+  void loadList();
+}
+
+async function reloadPeople(keyword: string) {
+  peopleLoading.value = true;
+  try {
+    const result = await searchCandidates(keyword);
+    people.value = result.rows;
+    candidatesReady.value = true;
+  } catch {
+    // 选人需要 256 特权位：未授权时退化为空名单，由页面给出可读提示，不打断当前操作
+    if (!candidatesReady.value) people.value = [];
+  } finally {
+    peopleLoading.value = false;
+  }
+}
+
+let peopleTimer: ReturnType<typeof setTimeout> | undefined;
+function onPeopleSearch(keyword: string) {
+  if (peopleTimer) clearTimeout(peopleTimer);
+  // 输入防抖：每敲一个字不发一次请求
+  peopleTimer = setTimeout(() => { void reloadPeople(keyword); }, 250);
+}
+
+async function openTransfer() {
+  await reloadPeople('');
+  transferOpen.value = true;
+}
+
+async function openAddSign() {
+  await reloadPeople('');
+  addSignOpen.value = true;
+}
+
+function onPageChange(pageInfo: { current: number; pageSize: number }) {
+  pagination.value.current = pageInfo.current;
+  pagination.value.pageSize = pageInfo.pageSize;
+  if (tab.value === 'search') void runSearch(true);
+  else void loadList();
 }
 
 function fillEdits(view: InstanceView) {
@@ -563,14 +910,25 @@ function onSearchRow(context: RowEventContext<TableRowData>) {
   const row = context.row as SearchHit;
   openInstance(row.instanceId, '');
 }
-async function runSearch() {
+async function runSearch(keepPage = false) {
   if (!keyword.value.trim()) {
     MessagePlugin.warning('请填写事由关键字');
     return;
   }
+  if (!keepPage) pagination.value.current = 1;
   loading.value = true;
   try {
-    hits.value = (await unwrap(getApi<SearchHit[]>('/Approval/Runtime/Search', { field: 'reason', keyword: keyword.value.trim() }))) || [];
+    const env = await getApi<SearchHit[]>('/Approval/Runtime/Search', {
+      field: 'reason',
+      keyword: keyword.value.trim(),
+      pageIndex: pagination.value.current,
+      pageSize: pagination.value.pageSize,
+      ...queryParams(),
+    });
+    if (env.code !== 0) throw new Error(env.message || '请求失败');
+    hits.value = env.data || [];
+    const page = (env as unknown as { page?: { totalCount?: number } }).page;
+    pagination.value.total = Number(page?.totalCount ?? hits.value.length);
   } catch (error) {
     tell(error);
   } finally {
@@ -707,10 +1065,14 @@ async function openStart() {
     return;
   }
   // 选人是特权位（256）：没授位的普通用户只是不能代发起/选辅导员/自选办理人，本人发起不受影响，不能连坐
+  // 名单改走服务端关键字检索 + 分页（pageIndex/pageSize），不再一次拉全量用户目录
   try {
-    people.value = (await unwrap(getApi<Person[]>('/Approval/Runtime/Candidates'))) || [];
+    const result = await searchCandidates('');
+    people.value = result.rows;
+    candidatesReady.value = true;
   } catch {
     people.value = [];
+    candidatesReady.value = false;
   }
   // 部门只给「部门」类型字段的选项用，权限失配时退化为空列表，不拦发起
   try {
@@ -889,7 +1251,10 @@ async function submitResubmit() {
   }
 }
 
-onMounted(loadList);
+onMounted(async () => {
+  await ensureQueryLookups();
+  await loadList();
+});
 </script>
 
 <style scoped>
@@ -898,6 +1263,7 @@ onMounted(loadList);
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .gap { margin-top: 12px; }
 .search-bar { display: flex; gap: 8px; margin: 12px 0; max-width: 480px; }
+.query-bar { margin: 12px 0 4px; row-gap: 8px; }
 .detail-tabs { margin-top: 16px; }
 .hint { margin: 8px 0; color: var(--td-text-color-secondary); }
 .timeline { list-style: none; margin: 8px 0 0; padding: 0 0 0 4px; }

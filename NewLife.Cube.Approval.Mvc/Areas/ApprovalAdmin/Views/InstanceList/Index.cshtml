@@ -1,0 +1,212 @@
+@{
+    Layout = null;
+    var token = (string)ViewBag.Token ?? "";
+    var version = "1.0";
+}
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>流程列表 · 审批管理</title>
+    <style>
+        :root { --border:#d4d4d8; --brand:#0052d9; --muted:#71717a; --bg:#f5f5f5; --danger:#d54941; }
+        * { box-sizing:border-box; }
+        body { margin:0; font:13px/1.6 "Segoe UI","Microsoft YaHei",sans-serif; color:#27272a; background:var(--bg); }
+        .bar { display:flex; align-items:center; gap:12px; padding:12px 20px; background:#fff; border-bottom:1px solid var(--border); }
+        .bar h1 { font-size:16px; margin:0; }
+        .bar .sub { color:var(--muted); font-size:12px; }
+        .bar .spacer { flex:1; }
+        .wrap { padding:16px 20px; }
+        .filters { display:flex; flex-wrap:wrap; gap:10px 14px; align-items:flex-end; background:#fff; border:1px solid var(--border); border-radius:6px; padding:12px 14px; margin-bottom:14px; }
+        .field { display:flex; flex-direction:column; gap:4px; }
+        .field label { font-size:12px; color:var(--muted); }
+        .field input, .field select { height:32px; padding:4px 8px; border:1px solid var(--border); border-radius:4px; font-size:13px; min-width:150px; }
+        .field .range { display:flex; gap:6px; align-items:center; }
+        .btn { height:32px; padding:0 14px; border:1px solid var(--border); background:#fff; border-radius:4px; cursor:pointer; font-size:13px; }
+        .btn:hover { border-color:var(--brand); color:var(--brand); }
+        .btn.primary { background:var(--brand); border-color:var(--brand); color:#fff; }
+        table { width:100%; border-collapse:collapse; background:#fff; border:1px solid var(--border); }
+        th, td { padding:8px 12px; border-bottom:1px solid #e4e4e7; text-align:left; vertical-align:middle; }
+        th { background:#fafafa; font-weight:600; color:#3f3f46; white-space:nowrap; }
+        tr:last-child td { border-bottom:0; }
+        tbody tr:hover { background:#fafcff; }
+        .tag { display:inline-block; padding:0 6px; border-radius:3px; font-size:11px; background:#f4f4f5; color:var(--muted); }
+        .tag.running { background:#ecf2fe; color:var(--brand); }
+        .tag.approved { background:#e8f8f0; color:#2ba471; }
+        .tag.rejected { background:#fdece8; color:var(--danger); }
+        .tag.supplement { background:#fff3e8; color:#e37318; }
+        .empty { padding:30px; text-align:center; color:var(--muted); }
+        .pager { display:flex; align-items:center; gap:10px; justify-content:flex-end; padding:10px 0 0; color:var(--muted); font-size:12px; }
+        .pager .btn { height:28px; padding:0 10px; }
+        .msg { color:var(--danger); margin-bottom:8px; min-height:18px; }
+    </style>
+</head>
+<body>
+<div class="bar">
+    <a class="btn" href="/ApprovalAdmin/ProcessDesign/Index" title="返回流程设计">← 流程设计</a>
+    <h1>流程列表</h1>
+    <span class="sub">显示所有状态的审批流程，支持按流程名称、发起人、当前办理人、发起时间范围、状态查询</span>
+</div>
+<div class="wrap" id="page" data-token="@token">
+    <div class="msg" id="msg"></div>
+    <form class="filters" id="filters" onsubmit="return false;">
+        <div class="field">
+            <label for="f-process">流程名称</label>
+            <input id="f-process" type="text" placeholder="按流程名称查询" />
+        </div>
+        <div class="field">
+            <label for="f-initiator">发起人</label>
+            <input id="f-initiator" type="text" placeholder="按发起人姓名查询" />
+        </div>
+        <div class="field">
+            <label for="f-assignee">当前办理人</label>
+            <input id="f-assignee" type="text" placeholder="按当前办理人姓名查询" />
+        </div>
+        <div class="field">
+            <label>发起时间</label>
+            <div class="range">
+                <input id="f-start" type="datetime-local" />
+                <span>~</span>
+                <input id="f-end" type="datetime-local" />
+            </div>
+        </div>
+        <div class="field">
+            <label for="f-status">状态</label>
+            <select id="f-status">
+                <option value="">全部状态</option>
+                <option value="0">草稿</option>
+                <option value="1">审批中</option>
+                <option value="2">已通过</option>
+                <option value="3">已驳回</option>
+                <option value="4">已取消</option>
+                <option value="5">已终止</option>
+                <option value="6">待补充</option>
+            </select>
+        </div>
+        <div class="field">
+            <label>&nbsp;</label>
+            <div>
+                <button class="btn primary" id="btn-search" type="button">查询</button>
+                <button class="btn" id="btn-reset" type="button">重置</button>
+            </div>
+        </div>
+    </form>
+
+    <table>
+        <thead>
+            <tr>
+                <th>实例编号</th>
+                <th>流程名称</th>
+                <th>标题</th>
+                <th>发起人</th>
+                <th>当前节点</th>
+                <th>当前办理人</th>
+                <th>发起时间</th>
+                <th>状态</th>
+            </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+    </table>
+    <div class="pager">
+        <span id="total"></span>
+        <button class="btn" id="btn-prev" type="button">上一页</button>
+        <span id="page-info"></span>
+        <button class="btn" id="btn-next" type="button">下一页</button>
+    </div>
+</div>
+<script>
+(function () {
+    var token = document.getElementById('page').dataset.token || '';
+    var state = { pageIndex: 1, pageSize: 20, total: 0, pageCount: 0, loading: false };
+    var statusNames = ['草稿', '审批中', '已通过', '已驳回', '已取消', '已终止', '待补充'];
+    var statusClass = ['', 'running', 'approved', 'rejected', '', '', 'supplement'];
+
+    function $(id) { return document.getElementById(id); }
+    function say(text) { $('msg').textContent = text || ''; }
+    function esc(v) {
+        return String(v == null ? '' : v).replace(/[&<>"']/g, function (ch) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+        });
+    }
+
+    function buildQuery() {
+        var p = new URLSearchParams();
+        p.set('pageIndex', state.pageIndex);
+        p.set('pageSize', state.pageSize);
+        var processName = $('f-process').value.trim();
+        var initiator = $('f-initiator').value.trim();
+        var assignee = $('f-assignee').value.trim();
+        var start = $('f-start').value;
+        var end = $('f-end').value;
+        var status = $('f-status').value;
+        if (processName) p.set('processName', processName);
+        if (initiator) p.set('initiator', initiator);
+        if (assignee) p.set('assignee', assignee);
+        if (start) p.set('start', start);
+        if (end) p.set('end', end);
+        if (status !== '') p.set('status', status);
+        return p.toString();
+    }
+
+    function load() {
+        if (state.loading) return;
+        state.loading = true;
+        say('');
+        var headers = {};
+        if (token) headers['Authorization'] = 'Bearer ' + token;
+        fetch('/api/ApprovalAdmin/Instance/List?' + buildQuery(), { headers: headers, credentials: 'same-origin' })
+            .then(function (r) { return r.json(); })
+            .then(function (body) {
+                if (!body || body.code !== 0) throw new Error((body && body.message) || '加载失败');
+                var rows = body.data || [];
+                state.total = body.page && body.page.totalCount != null ? body.page.totalCount : rows.length;
+                state.pageCount = body.page && body.page.pageCount != null ? body.page.pageCount : 1;
+                render(rows);
+            })
+            .catch(function (e) { say(e.message || '加载失败'); $('rows').innerHTML = ''; })
+            .finally(function () { state.loading = false; });
+    }
+
+    function render(rows) {
+        var tbody = $('rows');
+        if (!rows.length) {
+            tbody.innerHTML = '<tr><td colspan="8" class="empty">没有符合条件的流程</td></tr>';
+        } else {
+            tbody.innerHTML = rows.map(function (r) {
+                var name = esc(r.statusName || statusNames[r.status] || r.status);
+                return '<tr>'
+                    + '<td>' + esc(r.no) + '</td>'
+                    + '<td>' + esc(r.processName) + '</td>'
+                    + '<td>' + esc(r.title) + '</td>'
+                    + '<td>' + esc(r.initiatorName) + '</td>'
+                    + '<td>' + esc(r.currentNode || '-') + '</td>'
+                    + '<td>' + esc(r.currentAssigneeNames || '-') + '</td>'
+                    + '<td>' + esc(r.startTime || '-') + '</td>'
+                    + '<td><span class="tag ' + (statusClass[r.status] || '') + '">' + name + '</span></td>'
+                    + '</tr>';
+            }).join('');
+        }
+        $('total').textContent = '共 ' + state.total + ' 条';
+        $('page-info').textContent = state.pageIndex + ' / ' + Math.max(1, state.pageCount);
+        $('btn-prev').disabled = state.pageIndex <= 1;
+        $('btn-next').disabled = state.pageIndex >= Math.max(1, state.pageCount);
+    }
+
+    $('btn-search').addEventListener('click', function () { state.pageIndex = 1; load(); });
+    $('btn-reset').addEventListener('click', function () {
+        ['f-process', 'f-initiator', 'f-assignee', 'f-start', 'f-end', 'f-status'].forEach(function (id) { $(id).value = ''; });
+        state.pageIndex = 1;
+        load();
+    });
+    $('btn-prev').addEventListener('click', function () { if (state.pageIndex > 1) { state.pageIndex--; load(); } });
+    $('btn-next').addEventListener('click', function () { if (state.pageIndex < state.pageCount) { state.pageIndex++; load(); } });
+    ['f-process', 'f-initiator', 'f-assignee'].forEach(function (id) {
+        $(id).addEventListener('keydown', function (e) { if (e.key === 'Enter') { state.pageIndex = 1; load(); } });
+    });
+
+    load();
+})();
+</script>
+</body>
+</html>

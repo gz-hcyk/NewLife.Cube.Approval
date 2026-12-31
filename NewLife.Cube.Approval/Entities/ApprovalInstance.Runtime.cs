@@ -618,6 +618,48 @@ public partial class ApprovalInstance
     }
 
     /// <summary>
+    /// 办理人接收待办：只写一条 receive 历史，不改变任务状态、不推进流程，也不改实例版本。
+    /// 同一任务重复接收幂等；任务仍须是分配给自己的待处理审批任务（有效委托同权）。
+    /// </summary>
+    public static ApprovalInstance Receive(Int64 taskId, Int32 operatorUserId, String requestId, String? clientIp)
+    {
+        EnsureRequestId(requestId);
+        ApprovalInstance? result = null;
+        Run(() =>
+        {
+            var task = ApprovalTask.FindById(taskId) ?? throw new ApprovalException(4041, "任务不存在");
+            var inst = FindById(task.InstanceId) ?? throw new ApprovalException(4041, "审批单不存在");
+            EnsureTenant(task);
+            EnsureTenant(inst);
+            if (OwnedReplay(inst, requestId, operatorUserId) is { } replayReceive)
+            {
+                result = replayReceive;
+                return;
+            }
+
+            if (task.Kind != TaskKind.Approve) throw new ApprovalException(4091, "只有待处理的审批任务可以接收");
+            // 与已阅同口径：本人或有效委托范围内的代理人可接收，不能借此探测别人的任务
+            if (task.AssigneeId != operatorUserId && !ApprovalAgent.CanHandle(operatorUserId, task))
+                throw new ApprovalException(4031, "您不是该任务的办理人");
+            if (task.Status != TaskStatus.Pending) throw new ApprovalException(4092, "该任务已处理，无需接收");
+
+            // 同一任务只记一条接收历史：换了请求号重试也保持幂等
+            if (ApprovalHistory.FindAll(ApprovalHistory._.TaskId == task.Id & ApprovalHistory._.Action == ApprovalHistory.ReceiveAction).Any())
+            {
+                result = inst;
+                return;
+            }
+
+            var op = Operator(operatorUserId);
+            var now = DateTime.Now;
+            var node = ApprovalNode.FindAllByProcessVersionId(inst.ProcessVersionId).FirstOrDefault(e => e.NodeKey == task.NodeKey);
+            WriteHistory(inst, task, node, ApprovalHistory.ReceiveAction, "接收", MarkAgent("办理人接收任务", task, op), inst.Status, inst.Status, requestId, clientIp, op, now);
+            result = inst;
+        });
+        return FindById(result!.Id) ?? result;
+    }
+
+    /// <summary>
     /// 流程监控。只在这里套数据范围，不注册拦截器，因此待办仍只按办理人过滤。
     /// </summary>
     public static IList<ApprovalInstance> Monitor(User viewer)
@@ -942,9 +984,38 @@ public partial class ApprovalInstance
             Title = inst.Title,
             ApplicantId = inst.UserId,
             ReceiveTime = now,
+            DueTime = ResolveDueTime(inst, node, kind, now),
             CreateTime = now,
             UpdateTime = now,
         }.Insert();
+    }
+
+    /// <summary>
+    /// 计算任务到期时间。节点 <see cref="ApprovalNode.TimeoutMinutes"/> 为正数时按节点；
+    /// 为 -1 表示该节点不限时；为 0 时回退到流程级默认时限（定义里的 <c>defaultTimeoutMinutes</c>）。
+    /// 两者都没有或抄送任务返回哨兵值 <see cref="DateTime.MinValue"/>（表示无期限）。
+    /// </summary>
+    /// <param name="inst">审批实例。</param>
+    /// <param name="node">当前节点。</param>
+    /// <param name="kind">任务类型，抄送不设时限。</param>
+    /// <param name="now">当前时间。</param>
+    /// <returns>到期时间；无期限时为 <see cref="DateTime.MinValue"/>。</returns>
+    public static DateTime ResolveDueTime(ApprovalInstance inst, ApprovalNode node, TaskKind kind, DateTime now)
+    {
+        if (kind != TaskKind.Approve || node == null) return DateTime.MinValue;
+        var minutes = node.TimeoutMinutes;
+        if (minutes < 0) return DateTime.MinValue;
+        if (minutes == 0)
+        {
+            var version = ApprovalProcessVersion.FindById(inst.ProcessVersionId);
+            if (version != null && !version.Definition.IsNullOrEmpty())
+            {
+                try { minutes = FlowGraph.Parse(version.Definition).DefaultTimeoutMinutes; }
+                catch (ApprovalException) { minutes = 0; }
+            }
+            if (minutes <= 0) return DateTime.MinValue;
+        }
+        return now.AddMinutes(minutes);
     }
 
     /// <summary>
@@ -1016,11 +1087,84 @@ public partial class ApprovalInstance
                 var counselor = inst.CounselorUserId > 0 ? User.FindByID(inst.CounselorUserId) : null;
                 if (counselor != null && counselor.Enable) found.Add(counselor);
                 break;
+            case "expression":
+                // 第 29 轮：动态办理人表达式，返回用户编号（单个 / 数组 / 逗号分隔字符串），沙箱里不查库
+                AddEnabled(found, ResolveExpressionAssignees(inst, rule.Expr, node.Name));
+                break;
             default:
                 throw new ApprovalException(4222, "未知的办理人规则：" + node.AssigneeType);
         }
 
         return found.GroupBy(e => e.ID).Select(e => e.First()).ToList();
+    }
+
+    /// <summary>
+    /// 求值办理人表达式并解析出用户编号。作用域与表单联动一致（表单值 + applicant / initiator / instance），
+    /// 结果接受单个数字、数字数组或逗号分隔的编号串；表达式为空或求值失败返回空列表，由调用方按「没有可用审批人」4223 报错。
+    /// </summary>
+    /// <param name="inst">实例（读取表单值与发起人）。</param>
+    /// <param name="expr">表达式文本。</param>
+    /// <param name="nodeName">节点名称，仅用于给表达式错误定位。</param>
+    public static IList<Int32> ResolveExpressionAssignees(ApprovalInstance inst, String? expr, String? nodeName = null)
+    {
+        if ((expr ?? "").IsNullOrWhiteSpace()) return [];
+        var data = FormObject(inst);
+        return ResolveExpressionIds(expr, data.ToJsonString(), inst.UserId, inst.DepartmentId, nodeName);
+    }
+
+    /// <summary>
+    /// 按给定表单值求值办理人表达式（试算用，不读库）。作用域与 <see cref="ResolveExpressionAssignees"/> 相同，
+    /// 返回去重后的用户编号；表达式为空或求值失败返回空列表。
+    /// </summary>
+    /// <param name="expr">表达式文本。</param>
+    /// <param name="formJson">表单值 JSON。</param>
+    /// <param name="applicantUserId">模拟申请人编号。</param>
+    /// <param name="applicantDepartmentId">模拟申请人部门编号。</param>
+    /// <param name="nodeName">节点名称，仅用于错误定位。</param>
+    public static IList<Int32> ResolveExpressionIds(String? expr, String? formJson, Int32 applicantUserId, Int32 applicantDepartmentId, String? nodeName = null)
+    {
+        if ((expr ?? "").IsNullOrWhiteSpace()) return [];
+        JsonObject data;
+        try
+        {
+            data = JsonNode.Parse(formJson.IsNullOrEmpty() ? "{}" : formJson!) as JsonObject ?? new JsonObject();
+        }
+        catch
+        {
+            data = new JsonObject();
+        }
+
+        var scope = FormRuntime.BuildScope(data, new FormContext
+        {
+            ApplicantId = applicantUserId,
+            ApplicantDepartmentId = applicantDepartmentId,
+        });
+        var value = FormExpression.Eval(expr, scope, $"节点「{nodeName}」的办理人表达式", fillMissing: true);
+        return ParseUserIds(value);
+    }
+
+    /// <summary>把表达式结果转成用户编号列表：数字、数字数组、逗号分隔字符串都认。</summary>
+    private static List<Int32> ParseUserIds(JsonNode? value)
+    {
+        var ids = new List<Int32>();
+        if (value == null) return ids;
+        if (value is JsonArray array)
+        {
+            foreach (var item in array) ids.AddRange(ParseUserIds(item));
+            return ids.Distinct().ToList();
+        }
+
+        var id = OneId(value);
+        if (id > 0) ids.Add(id);
+        else if (value is JsonValue textValue && textValue.TryGetValue<String>(out var text) && !text.IsNullOrEmpty())
+        {
+            foreach (var part in text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (Int32.TryParse(part, out var parsed) && parsed > 0) ids.Add(parsed);
+            }
+        }
+
+        return ids.Distinct().ToList();
     }
 
     /// <summary>记下排他网关选中的出线。汇聚时用它忽略没走进去的分支，不另建令牌表。</summary>

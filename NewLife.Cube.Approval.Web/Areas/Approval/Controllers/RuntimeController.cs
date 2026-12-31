@@ -4,7 +4,12 @@ using Approval.Data.Entities;
 using Microsoft.AspNetCore.Mvc;
 using NewLife;
 using NewLife.Cube;
+using NewLife.Data;
+using NewLife.Web;
+using XCode;
 using XCode.Membership;
+using TaskStatus = Approval.Data.Entities.TaskStatus;
+using User = XCode.Membership.User;
 
 namespace Approval.Web.Areas.Approval.Controllers;
 
@@ -50,34 +55,70 @@ public class RuntimeController : ControllerBaseX
         }
     }
 
-    /// <summary>可选用户。本人锁定、代发起选学生、转办选接任人都用这份名单。</summary>
+    /// <summary>
+    /// 可选用户。本人锁定、代发起选学生、转办选接任人都用这份名单。
+    /// 支持 <c>keyword</c>（按登录名/昵称/手机/邮箱包含匹配）与魔方内置分页参数 <c>pageIndex</c>/<c>pageSize</c>；
+    /// 两者都不传时保持旧行为，返回全量启用用户，已有调用方零改动。
+    /// </summary>
     /// <remarks>
-    /// 唯一数据面不限办理人的端点（返回全量启用用户目录），因此独立特权位 256「选人」按需授权，
+    /// 唯一数据面不限办理人的端点（返回启用用户目录），因此独立特权位 256「选人」按需授权，
     /// 不随办理类动作默认放行；与历史「查看单据」128 脱钩（该位已回收留空）。监控（64）同为特权位。
     /// </remarks>
+    /// <param name="keyword">姓名/登录名/昵称/手机/邮箱关键字，空表示不过滤。</param>
     [EntityAuthorize((PermissionFlags)256)]
     [DisplayName("选人")]
     [HttpGet]
-    public ActionResult Candidates()
+    public ActionResult Candidates(String? keyword = null)
     {
         try
         {
             _ = Current();
-            var list = XCode.Membership.User.FindAll()
-                .Where(user => user != null && user.Enable)
-                .Select(user => new
-                {
-                    id = user.ID,
-                    name = user.Name,
-                    displayName = user.DisplayName.IsNullOrEmpty() ? user.Name : user.DisplayName,
-                    departmentId = user.DepartmentID,
-                });
-            return Json(0, "ok", list, null);
+            var exp = XCode.Membership.User.@_.Enable == true;
+            if (!keyword.IsNullOrEmpty())
+            {
+                var key = keyword!.Trim();
+                exp &= new WhereExpression(XCode.Membership.User.@_.Name.Contains(key), Operator.Or, XCode.Membership.User.@_.DisplayName.Contains(key))
+                    | XCode.Membership.User.@_.Mobile.Contains(key)
+                    | XCode.Membership.User.@_.Mail.Contains(key);
+            }
+            var paged = wantPage();
+            if (!paged)
+            {
+                var list = XCode.Membership.User.FindAll(exp)
+                    .Select(DescribeUser);
+                return Json(0, "ok", list, null);
+            }
+
+            var page = BuildPage(null);
+            var rows = XCode.Membership.User.FindAll(exp, page);
+            return Json(0, "ok", rows.Select(DescribeUser), new { page = page.ToModel() });
         }
         catch (ApprovalException ex)
         {
             return Json(ex.Code, ex.Message, null, null);
         }
+
+        // 显式带分页参数才分页：pageIndex/pageSize 任一出现即进入分页
+        Boolean wantPage() => !String.IsNullOrEmpty(Request.Query["pageIndex"]) || !String.IsNullOrEmpty(Request.Query["pageSize"]);
+    }
+
+    private static Object DescribeUser(User user) => new
+    {
+        id = user.ID,
+        name = user.Name,
+        displayName = user.DisplayName.IsNullOrEmpty() ? user.Name : user.DisplayName,
+        departmentId = user.DepartmentID,
+    };
+
+    /// <summary>按当前请求的魔方内置分页参数构造 <see cref="Pager"/>，未传时取默认值。</summary>
+    private Pager BuildPage(String? sort)
+    {
+        var pager = new Pager(WebHelper.Params);
+        pager.RetrieveTotalCount = true;
+        if (pager.PageIndex < 1) pager.PageIndex = 1;
+        if (pager.PageSize <= 0) pager.PageSize = 20;
+        if (!sort.IsNullOrEmpty() && pager.Sort.IsNullOrEmpty()) pager.Sort = sort;
+        return pager;
     }
 
     /// <summary>可选部门。只给"部门"类型字段和组织结构展示用，返回启用部门的编号与名称。</summary>
@@ -161,21 +202,28 @@ public class RuntimeController : ControllerBaseX
         }
     }
 
-    /// <summary>按可检索字段的值查找实例。关键字按原文包含匹配，例如「回家」能命中「回家一天」。</summary>
+    /// <summary>
+    /// 按可检索字段的值查找实例。关键字按原文包含匹配，例如「回家」能命中「回家一天」。
+    /// 支持魔方内置分页参数 pageIndex/pageSize：先按可见性过滤（参与人或监控范围、隐藏字段脱敏），再对可见结果分页。
+    /// 也接受办理台通用查询条件（流程 / 标题 / 发起人 / 部门 / 发起时间 / 状态 / 当前办理人 / 指定办理人 / 逾期），
+    /// 使「检索」页签与待办 / 已办 / 抄送 / 草稿保持同一筛选口径。
+    /// </summary>
     [DisplayName("检索")]
     [HttpGet]
-    public ActionResult Search(String? field, String? keyword)
+    public ActionResult Search(String? field, String? keyword, [FromQuery] RuntimeQueryInput? query = null)
     {
         try
         {
             var user = Current();
             var monitorIds = MonitorIds(user);
             var rows = ApprovalFieldValue.FindMatches(field ?? "", keyword ?? "");
+            var matched = QueryInstanceIds(query?.ToQuery());
             var list = new List<Object>();
             foreach (var row in rows)
             {
                 var inst = ApprovalInstance.FindById(row.InstanceId);
                 if (inst == null || !ApprovalAccess.CanView(user, inst, monitorIds)) continue;
+                if (matched != null && !matched.Contains(inst.Id)) continue;
                 var full = monitorIds.Contains(inst.Id);
                 if (!full && ApprovalAccess.HiddenFrom(user, inst).Contains(row.FieldKey)) continue;
                 list.Add(new
@@ -188,12 +236,53 @@ public class RuntimeController : ControllerBaseX
                 });
             }
 
-            return Json(0, "ok", list, null);
+            var page = BuildPage(null);
+            page.TotalCount = list.Count;
+            var start = (page.PageIndex - 1) * page.PageSize;
+            var slice = start >= list.Count ? [] : list.Skip(start).Take(page.PageSize).ToList();
+            return Json(0, "ok", slice, new { page = page.ToModel() });
         }
         catch (ApprovalException ex)
         {
             return Json(ex.Code, ex.Message, null, null);
         }
+    }
+
+    /// <summary>
+    /// 把通用查询条件解析成实例编号集合，供只按实例维度返回的检索页过滤：
+    /// 当前办理人按「存在其待处理审批任务」判定，逾期按「存在逾期的待处理审批任务」判定；
+    /// 指定办理人（任意历史任务）与实例级条件由 <see cref="ApprovalQuery.MatchInstanceIds"/> 处理。
+    /// 没有任何条件时返回 null（不过滤）。
+    /// </summary>
+    private static HashSet<Int64>? QueryInstanceIds(ApprovalQuery? query)
+    {
+        if (query == null || !query.HasAny) return null;
+        var ids = query.MatchInstanceIds();
+
+        var assigneeIds = query.ResolveAssigneeIds();
+        if (assigneeIds != null)
+        {
+            var matched = assigneeIds.Count == 0
+                ? []
+                : ApprovalTask.FindAll(ApprovalTask._.AssigneeId.In(assigneeIds)
+                    & ApprovalTask._.Kind == TaskKind.Approve
+                    & ApprovalTask._.Status == TaskStatus.Pending)
+                    .Select(task => task.InstanceId)
+                    .ToHashSet();
+            ids = ids == null ? matched : ids.Intersect(matched).ToHashSet();
+        }
+
+        if (query.HasTaskFilter)
+        {
+            var overdue = query.Overdue!.Value;
+            var matched = ApprovalTask.FindAll(ApprovalTask._.Kind == TaskKind.Approve
+                & ApprovalTask._.Status == TaskStatus.Pending
+                & ApprovalTask._.IsOverdue == overdue)
+                .Select(task => task.InstanceId)
+                .ToHashSet();
+            ids = ids == null ? matched : ids.Intersect(matched).ToHashSet();
+        }
+        return ids;
     }
 
     /// <summary>发起。本人发起与代发起进入同一条已发布流程。</summary>
@@ -271,18 +360,34 @@ public class RuntimeController : ControllerBaseX
         }
     }
 
-    /// <summary>当前用户撤回后的草稿，用来重新提交。</summary>
+    /// <summary>当前用户撤回后的草稿，用来重新提交。支持通用查询条件与 pageIndex/pageSize 分页。</summary>
     [DisplayName("我的草稿")]
     [HttpGet]
-    public ActionResult Drafts()
+    public ActionResult Drafts([FromQuery] RuntimeQueryInput? query = null)
     {
         try
         {
             var user = Current();
-            var list = ApprovalInstance.FindAll(ApprovalInstance._.UserId == user.ID)
-                .Where(inst => inst.Status is InstanceStatus.Draft or InstanceStatus.Supplement)
+            var exp = ApprovalInstance._.UserId == user.ID;
+            var q = query?.ToQuery();
+            // 草稿页只展示草稿与待补充；未显式指定状态时强制收窄，指定了其他状态则无结果
+            if (q == null || q.Status == null)
+                exp &= ApprovalInstance._.Status == InstanceStatus.Draft | ApprovalInstance._.Status == InstanceStatus.Supplement;
+            var all = ApprovalInstance.FindAll(exp, null, null, 0, 0)
+                .OrderByDescending(inst => inst.UpdateTime)
+                .ThenByDescending(inst => inst.Id)
                 .ToList();
-            return Json(0, "ok", list.Select(inst => new
+
+            // 通用查询条件（实例级 + 当前办理人 / 指定办理人 / 逾期）统一按实例编号集合过滤。
+            // 草稿 / 待补充通常没有待处理审批任务，「当前办理人」「逾期」会自然命中 0 条。
+            var matched = QueryInstanceIds(q);
+            if (matched != null) all = all.Where(inst => matched.Contains(inst.Id)).ToList();
+
+            var page = BuildPage(null);
+            page.TotalCount = all.Count;
+            var start = (page.PageIndex - 1) * page.PageSize;
+            var slice = start >= all.Count ? [] : all.Skip(start).Take(page.PageSize).ToList();
+            return Json(0, "ok", slice.Select(inst => new
             {
                 instanceId = inst.Id.ToString(),
                 title = inst.Title,
@@ -290,12 +395,19 @@ public class RuntimeController : ControllerBaseX
                 status = (Int32)inst.Status,
                 version = inst.Version,
                 processId = inst.ProcessId,
+                processName = inst.ProcessName,
                 subjectUserId = inst.SubjectUserId,
                 subjectName = UserDisplay.Name(inst.SubjectUserId),
                 proxyUserId = inst.ProxyUserId,
                 proxyName = inst.ProxyUserId > 0 ? UserDisplay.Name(inst.ProxyUserId) : null,
                 userId = inst.UserId,
-            }), null);
+                userName = UserDisplay.Name(inst.UserId),
+                departmentId = inst.DepartmentId,
+                departmentName = inst.DepartmentName,
+                startTime = inst.StartTime.Year < 1900 ? "" : inst.StartTime.ToString("yyyy-MM-dd HH:mm:ss"),
+                currentNode = inst.CurrentNodes,
+                currentAssigneeNames = "",
+            }), new { page = page.ToModel() });
         }
         catch (ApprovalException ex)
         {
@@ -398,6 +510,28 @@ public class RuntimeController : ControllerBaseX
         }
     }
 
+    /// <summary>
+    /// 办理人接收待办：只写一条「接收」历史，不推进流程、不改变任务状态；
+    /// 办理状态由「未接收」变为「办理中」。同一任务重复接收幂等。
+    /// </summary>
+    [DisplayName("接收待办")]
+    [HttpPost]
+    public ActionResult Receive([FromBody] ReceiveInput input)
+    {
+        try
+        {
+            var user = Current();
+            if (input == null || !Int64.TryParse(input.TaskId, out var taskId) || taskId <= 0)
+                throw new ApprovalException(4001, "缺少任务编号");
+            var inst = ApprovalInstance.Receive(taskId, user.ID, input.RequestId ?? "", UserHost);
+            return Json(0, "ok", Describe(inst), null);
+        }
+        catch (ApprovalException ex)
+        {
+            return Json(ex.Code, ex.Message, null, null);
+        }
+    }
+
     /// <summary>流程监控。按当前用户的数据范围过滤，不改变待办的办理人过滤。</summary>
     [EntityAuthorize((PermissionFlags)64)]
     [DisplayName("监控")]
@@ -423,15 +557,17 @@ public class RuntimeController : ControllerBaseX
         }
     }
 
-    /// <summary>当前用户的待办。</summary>
+    /// <summary>当前用户的待办。支持魔方内置分页参数 pageIndex/pageSize，未传时取默认第一页。</summary>
     [DisplayName("待办")]
     [HttpGet]
-    public ActionResult Inbox()
+    public ActionResult Inbox([FromQuery] RuntimeQueryInput? query = null)
     {
         try
         {
             var user = Current();
-            return Json(0, "ok", ApprovalTask.Inbox(user.ID).Select(t => DescribeTask(t, user.ID)), null);
+            var page = BuildPage(null);
+            var list = ApprovalTask.InboxPage(user.ID, page, query?.ToQuery());
+            return Json(0, "ok", DescribeTasks(list, user.ID), new { page = page.ToModel() });
         }
         catch (ApprovalException ex)
         {
@@ -439,15 +575,17 @@ public class RuntimeController : ControllerBaseX
         }
     }
 
-    /// <summary>当前用户的已办。</summary>
+    /// <summary>当前用户的已办。支持魔方内置分页参数 pageIndex/pageSize。</summary>
     [DisplayName("已办")]
     [HttpGet]
-    public ActionResult Done()
+    public ActionResult Done([FromQuery] RuntimeQueryInput? query = null)
     {
         try
         {
             var user = Current();
-            return Json(0, "ok", ApprovalTask.Done(user.ID).Select(t => DescribeTask(t, user.ID)), null);
+            var page = BuildPage(null);
+            var list = ApprovalTask.DonePage(user.ID, page, query?.ToQuery());
+            return Json(0, "ok", DescribeTasks(list, user.ID), new { page = page.ToModel() });
         }
         catch (ApprovalException ex)
         {
@@ -455,15 +593,17 @@ public class RuntimeController : ControllerBaseX
         }
     }
 
-    /// <summary>当前用户尚未阅读的抄送。</summary>
+    /// <summary>当前用户尚未阅读的抄送。支持魔方内置分页参数 pageIndex/pageSize。</summary>
     [DisplayName("抄送")]
     [HttpGet]
-    public ActionResult Cc()
+    public ActionResult Cc([FromQuery] RuntimeQueryInput? query = null)
     {
         try
         {
             var user = Current();
-            return Json(0, "ok", ApprovalTask.CcInbox(user.ID).Select(t => DescribeTask(t, user.ID)), null);
+            var page = BuildPage(null);
+            var list = ApprovalTask.CcInboxPage(user.ID, page, query?.ToQuery());
+            return Json(0, "ok", DescribeTasks(list, user.ID), new { page = page.ToModel() });
         }
         catch (ApprovalException ex)
         {
@@ -546,6 +686,7 @@ public class RuntimeController : ControllerBaseX
         var tasks = ApprovalTask.FindAll(ApprovalTask._.InstanceId == inst.Id);
         var history = ApprovalHistory.FindAllByInstanceId(inst.Id);
         var version = ApprovalProcessVersion.FindById(inst.ProcessVersionId);
+        var received = ReceivedTaskIds([inst.Id]);
         return new
         {
             instanceId = inst.Id.ToString(),
@@ -567,7 +708,7 @@ public class RuntimeController : ControllerBaseX
             formData,
             definition = version?.Definition ?? "",
             nodeFields = NodeFields(inst, version),
-            tasks = tasks.Select(t => DescribeTask(t, viewerUserId)),
+            tasks = tasks.Select(t => DescribeTask(t, viewerUserId, inst, tasks, received)),
             history = history.Select(h => new
             {
                 action = h.Action,
@@ -600,6 +741,10 @@ public class RuntimeController : ControllerBaseX
     }
 
     private static Object DescribeTask(ApprovalTask t, Int32 viewerUserId)
+        => DescribeTask(t, viewerUserId, null);
+
+    private static Object DescribeTask(ApprovalTask t, Int32 viewerUserId, ApprovalInstance? inst,
+        IList<ApprovalTask>? instanceTasks = null, ISet<Int64>? receivedTaskIds = null)
     {
         var agentOf = ApprovalAgent.AgentOf(viewerUserId, t);
         return new
@@ -620,6 +765,89 @@ public class RuntimeController : ControllerBaseX
             seq = t.Seq,
             source = (Int32)t.Source,
             createTime = t.CreateTime.Year < 1900 ? "" : t.CreateTime.ToString("yyyy-MM-dd HH:mm:ss"),
+            // 通用查询栏展示与筛选需要：
+            processId = inst?.ProcessId ?? t.ProcessId,
+            processName = inst?.ProcessName,
+            initiatorId = inst?.UserId,
+            initiatorName = inst == null ? null : UserDisplay.Name(inst.UserId),
+            departmentId = inst?.DepartmentId,
+            departmentName = inst?.DepartmentName,
+            startTime = inst == null || inst.StartTime.Year < 1900 ? "" : inst.StartTime.ToString("yyyy-MM-dd HH:mm:ss"),
+            instanceStatus = inst == null ? (Int32?)null : (Int32)inst.Status,
+            instanceStatusName = inst == null ? null : InstanceStatusName(inst.Status),
+            // 时限与逾期：DueTime 小于 1900 表示不设时限；IsOverdue 在扫描置位后为 true
+            dueTime = t.DueTime.Year < 1900 ? "" : t.DueTime.ToString("yyyy-MM-dd HH:mm:ss"),
+            isOverdue = t.IsOverdue,
+            overdueRemindTime = t.OverdueRemindTime.Year < 1900 ? "" : t.OverdueRemindTime.ToString("yyyy-MM-dd HH:mm:ss"),
+            // 流程列表展示：当前节点 / 当前办理人 取实例当前待处理审批任务，与任务行自己的节点、办理人区分
+            currentNode = inst?.CurrentNodes ?? "",
+            currentAssigneeNames = CurrentAssigneeNames(instanceTasks),
+            // 办理状态：审批中按有没有人接收待办显示「未接收 / 办理中」，终态显示实例状态名
+            handleStatus = HandleStatus(inst, instanceTasks, receivedTaskIds),
+            isReceived = receivedTaskIds != null && receivedTaskIds.Contains(t.Id),
         };
     }
+
+    /// <summary>批量描述任务：一次查出实例，避免逐行查询。</summary>
+    private static IList<Object> DescribeTasks(IList<ApprovalTask> tasks, Int32 viewerUserId)
+    {
+        if (tasks.Count == 0) return [];
+        var ids = tasks.Select(t => t.InstanceId).Distinct().ToList();
+        var map = ApprovalInstance.FindAll(ApprovalInstance._.Id.In(ids)).ToDictionary(inst => inst.Id);
+        var instanceTasks = ApprovalTask.FindAll(ApprovalTask._.InstanceId.In(ids))
+            .GroupBy(task => task.InstanceId)
+            .ToDictionary(group => group.Key, group => group.ToList());
+        var received = ReceivedTaskIds(ids);
+        return tasks.Select(t =>
+        {
+            map.TryGetValue(t.InstanceId, out var inst);
+            instanceTasks.TryGetValue(t.InstanceId, out var list);
+            return DescribeTask(t, viewerUserId, inst, list, received);
+        }).ToList();
+    }
+
+    /// <summary>本页实例中已接收的待办任务编号集合（一次查询）。</summary>
+    private static HashSet<Int64> ReceivedTaskIds(IEnumerable<Int64> instanceIds)
+    {
+        var ids = instanceIds.Distinct().ToList();
+        if (ids.Count == 0) return [];
+        return ApprovalHistory.FindAll(ApprovalHistory._.Action == ApprovalHistory.ReceiveAction & ApprovalHistory._.InstanceId.In(ids))
+            .Where(history => history.TaskId > 0)
+            .Select(history => history.TaskId)
+            .ToHashSet();
+    }
+
+    /// <summary>实例当前待处理审批任务的办理人显示名（去重、保序）。</summary>
+    private static String[] CurrentAssigneeNames(IList<ApprovalTask>? instanceTasks)
+    {
+        if (instanceTasks == null) return [];
+        return instanceTasks
+            .Where(task => task.Kind == TaskKind.Approve && task.Status == TaskStatus.Pending)
+            .Select(task => UserDisplay.Name(task.AssigneeId))
+            .Where(name => !name.IsNullOrEmpty())
+            .Distinct()
+            .ToArray();
+    }
+
+    /// <summary>办理状态：审批中按是否有人接收待办显示「未接收 / 办理中」，终态返回实例状态名。</summary>
+    private static String HandleStatus(ApprovalInstance? inst, IList<ApprovalTask>? instanceTasks, ISet<Int64>? receivedTaskIds)
+    {
+        if (inst == null) return "";
+        if (inst.Status != InstanceStatus.Running) return InstanceStatusName(inst.Status);
+        var pending = instanceTasks?.Where(task => task.Kind == TaskKind.Approve && task.Status == TaskStatus.Pending).ToList() ?? [];
+        if (pending.Count == 0) return "办理中";
+        return receivedTaskIds != null && pending.Any(task => receivedTaskIds.Contains(task.Id)) ? "办理中" : "未接收";
+    }
+
+    private static String InstanceStatusName(InstanceStatus status) => status switch
+    {
+        InstanceStatus.Draft => "草稿",
+        InstanceStatus.Running => "审批中",
+        InstanceStatus.Approved => "已通过",
+        InstanceStatus.Rejected => "已驳回",
+        InstanceStatus.Canceled => "已取消",
+        InstanceStatus.Terminated => "已终止",
+        InstanceStatus.Supplement => "待补充",
+        _ => status.ToString(),
+    };
 }

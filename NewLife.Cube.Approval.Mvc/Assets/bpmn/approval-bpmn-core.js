@@ -75,6 +75,7 @@
             if (out.departmentId < 0) out.departmentId = 0;
             if (Array.isArray(src.departmentIds) && src.departmentIds.length) out.departmentIds = toIntList(src.departmentIds);
             if (src.field) out.field = String(src.field);
+            if (src.expr && String(src.expr).trim()) out.expr = String(src.expr).trim();
         }
         return out;
     }
@@ -108,6 +109,10 @@
 
     function conditionCaption(condition) {
         if (!condition) return '';
+        if (condition.expr && String(condition.expr).trim()) {
+            var exprText = String(condition.expr).trim().replace(/\s+/g, ' ');
+            return exprText.length > 24 ? exprText.slice(0, 23) + '…' : exprText;
+        }
         var logic = String(condition.logic || '').trim().toLowerCase();
         if (logic === 'and' || logic === 'or') {
             var parts = (condition.items || []).map(conditionCaption).filter(Boolean);
@@ -280,6 +285,7 @@
             attrs.push('name="' + escapeXml(node.name == null || node.name === '' ? key : node.name) + '"');
             if (id !== key) attrs.push('approval:key="' + escapeXml(key) + '"');
             if (type === 'approve') attrs.push('approval:mode="' + escapeXml(normalizeMode(node.mode)) + '"');
+            if (type === 'approve' && toInt(node.timeoutMinutes, 0) !== 0) attrs.push('approval:timeout="' + toInt(node.timeoutMinutes, 0) + '"');
             if (type === 'approve' || type === 'cc') {
                 attrs.push('approval:assignee="' + escapeXml(JSON.stringify(normalizeAssignee(node.assignee))) + '"');
             }
@@ -378,6 +384,10 @@
             var key = keyById[item.id];
             var node = { key: key, type: flowType, name: item.name ? String(item.name) : key };
             if (flowType === 'approve') node.mode = normalizeMode(attrs['approval:mode']);
+            if (flowType === 'approve') {
+                var timeout = toInt(attrs['approval:timeout'], 0);
+                if (timeout !== 0) node.timeoutMinutes = timeout;
+            }
             if (flowType === 'approve' || flowType === 'cc') {
                 var assigneeRaw = attrs['approval:assignee'];
                 if (assigneeRaw == null || assigneeRaw === '') {

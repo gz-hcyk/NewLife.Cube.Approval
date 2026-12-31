@@ -1,4 +1,4 @@
-﻿using NewLife;
+using NewLife;
 using XCode;
 using XCode.Membership;
 
@@ -6,6 +6,9 @@ namespace Approval.Data.Entities;
 
 public partial class ApprovalHistory : Entity<ApprovalHistory>
 {
+    /// <summary>办理人接收待办：只写标记历史，不改变任务状态、不推进流程。</summary>
+    public const String ReceiveAction = "receive";
+
     static ApprovalHistory()
     {
         Meta.Table.DataTable.InsertOnly = true;

@@ -140,6 +140,11 @@ public partial class ApprovalProcess : Entity<ApprovalProcess>
         if (formVersion.Status != VersionStatus.Published)
             throw new ApprovalException(4222, "绑定的表单版本不是已发布状态");
 
+        // 第 29 轮：表达式条件/表达式办理人引用的字段必须在已发布表单里，避免发布后运行时静默走默认出线
+        var fieldErrors = graph.CheckExpressionFields(formVersion.Schema);
+        if (fieldErrors.Count > 0)
+            throw new ApprovalException(4222, fieldErrors[0].Message + "（" + fieldErrors[0].Key + "）");
+
         var next = ApprovalProcessVersion.FindAllByProcessId(Id).Max(e => e.Version) + 1;
         if (next < 1) next = 1;
 
@@ -228,6 +233,7 @@ public partial class ApprovalProcess : Entity<ApprovalProcess>
                     PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
                 }),
                 Sort = sort,
+                TimeoutMinutes = node.Type == "approve" ? node.TimeoutMinutes : 0,
             };
             row.Insert();
         }

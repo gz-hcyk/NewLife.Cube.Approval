@@ -80,6 +80,7 @@ public class ProcessController : ApprovalAdminEntityController<ApprovalProcess>
                     modeLabel = ModeLabel(node.Type, node.Mode),
                     assigneeType = node.Assignee?.Type,
                     assigneeLabel = AssigneeLabel(node.Assignee),
+                    timeoutMinutes = node.TimeoutMinutes,
                     fields = node.Fields.Select(field => new
                     {
                         key = field.Key,
@@ -148,6 +149,9 @@ public class ProcessController : ApprovalAdminEntityController<ApprovalProcess>
                     foreach (var field in fields.Where(f => !known.Contains(f)))
                         errors.Add(("edge", edge.Key, "条件引用的表单字段不存在：" + field));
                 }
+
+                // 第 29 轮：表达式条件与表达式办理人引用的字段核对（与发布前校验共用 FlowGraph.CheckExpressionFields）
+                errors.AddRange(graph.CheckExpressionFields(schema));
             }
 
             return Json(0, "ok", new
@@ -219,6 +223,25 @@ public class ProcessController : ApprovalAdminEntityController<ApprovalProcess>
                     if (userIds.Count == 0) { list.Add(Make(node, [], $"表单字段 {rule.Field} 没有可用的联系人值")); continue; }
                     var found = userIds.Select(id => XCode.Membership.User.FindByID(id)).Where(user => user != null && user.Enable).ToList();
                     list.Add(Make(node, found, found.Count == 0 ? $"表单字段 {rule.Field} 指向的用户不存在或已停用" : null));
+                    continue;
+                }
+
+                // 第 29 轮：表达式办理人按模拟表单值求值并解析用户（不查库失败也不抛，按警告回显），
+                // 便于设计期直接验证「金额大走对应审批人」这类动态规则
+                if (rule.Type == "expression")
+                {
+                    try
+                    {
+                        var ids = ApprovalInstance.ResolveExpressionIds(rule.Expr, input?.FormData, applicant.ID, applicant.DepartmentID, node.Name);
+                        var found = ids.Select(id => XCode.Membership.User.FindByID(id)).Where(user => user != null && user.Enable).ToList();
+                        list.Add(Make(node, found, found.Count == 0
+                            ? (ids.Count == 0 ? $"办理人表达式 {rule.Expr} 没有解析出用户编号" : $"表达式解析出的用户 {String.Join(",", ids)} 不存在或已停用")
+                            : null));
+                    }
+                    catch (ApprovalException ex)
+                    {
+                        list.Add(Make(node, [], ex.Message));
+                    }
                     continue;
                 }
 
@@ -368,9 +391,131 @@ public class ProcessController : ApprovalAdminEntityController<ApprovalProcess>
             "starterPick" => "发起人自选",
             "formContact" => "表单内联系人",
             "roleDept" => "角色与部门交集",
+            "expression" => "表达式办理人",
             "subjectCounselor" => "该生辅导员",
             "" => "",
             _ => kind,
         };
+    }
+
+    /// <summary>读取流程管理设置。返回该流程的规则列表，供流程设计页配置数据范围。</summary>
+    [EntityAuthorize(PermissionFlags.Detail)]
+    [DisplayName("流程管理设置")]
+    [HttpGet]
+    public ActionResult Admins(Int32 processId)
+    {
+        try
+        {
+            _ = ApprovalProcess.FindById(processId) ?? throw new ApprovalException(4041, "流程不存在");
+            var list = ApprovalProcessAdmin.FindAllByProcessId(processId).Select(rule => new
+            {
+                id = rule.Id,
+                processId = rule.ProcessId,
+                subjectType = (Int32)rule.SubjectType,
+                subjectTypeName = SubjectLabel(rule.SubjectType),
+                subjectId = rule.SubjectId,
+                subjectName = SubjectName(rule.SubjectType, rule.SubjectId),
+                dataScope = (Int32)rule.DataScope,
+                dataScopeName = ScopeLabel(rule.DataScope),
+                departmentIds = ParseIds(rule.DepartmentIds),
+                departmentNames = ParseIds(rule.DepartmentIds).Select(id => Department.FindByID(id)?.Name ?? ("#" + id)).ToArray(),
+            }).ToArray();
+            return Json(0, "ok", new { rules = list }, null);
+        }
+        catch (ApprovalException ex)
+        {
+            return Json(ex.Code, ex.Message, null, null);
+        }
+    }
+
+    /// <summary>新增流程管理设置。同一流程同一主体同一范围只保留一条。</summary>
+    [EntityAuthorize((PermissionFlags)32)]
+    [DisplayName("保存流程管理设置")]
+    [HttpPost]
+    public ActionResult SaveAdmin([FromBody] ProcessAdminInput input)
+    {
+        try
+        {
+            var process = ApprovalProcess.FindById(input?.ProcessId ?? 0) ?? throw new ApprovalException(4041, "流程不存在");
+            if (input == null || input.SubjectId <= 0) throw new ApprovalException(4001, "请选择主体");
+            if (input.SubjectType is not (1 or 2 or 3)) throw new ApprovalException(4001, "主体类型不合法");
+            if (input.DataScope is < 1 or > 5) throw new ApprovalException(4001, "数据范围不合法");
+            var subjectType = (ProcessAdminSubject)input.SubjectType;
+            var dataScope = (ProcessDataScope)input.DataScope;
+            if (dataScope == ProcessDataScope.SpecifiedDepartments && (input.DepartmentIds == null || input.DepartmentIds.Count == 0))
+                throw new ApprovalException(4001, "请选择指定部门");
+
+            var rule = new ApprovalProcessAdmin
+            {
+                ProcessId = process.Id,
+                SubjectType = subjectType,
+                SubjectId = input.SubjectId,
+                DataScope = dataScope,
+                DepartmentIds = dataScope == ProcessDataScope.SpecifiedDepartments
+                    ? String.Join(",", input.DepartmentIds!.Where(id => id > 0).Distinct())
+                    : null,
+            };
+            rule.Insert();
+            return Json(0, "ok", new { id = rule.Id }, null);
+        }
+        catch (ApprovalException ex)
+        {
+            return Json(ex.Code, ex.Message, null, null);
+        }
+    }
+
+    /// <summary>删除流程管理设置。</summary>
+    [EntityAuthorize((PermissionFlags)32)]
+    [DisplayName("删除流程管理设置")]
+    [HttpPost]
+    public ActionResult DeleteAdmin([FromBody] ProcessAdminDeleteInput input)
+    {
+        try
+        {
+            var rule = ApprovalProcessAdmin.FindById(input?.Id ?? 0) ?? throw new ApprovalException(4041, "设置不存在");
+            rule.Delete();
+            return Json(0, "ok", null, null);
+        }
+        catch (ApprovalException ex)
+        {
+            return Json(ex.Code, ex.Message, null, null);
+        }
+    }
+
+    private static String SubjectLabel(ProcessAdminSubject type) => type switch
+    {
+        ProcessAdminSubject.User => "用户",
+        ProcessAdminSubject.Role => "角色",
+        ProcessAdminSubject.Department => "部门",
+        _ => type.ToString(),
+    };
+
+    private static String ScopeLabel(ProcessDataScope scope) => scope switch
+    {
+        ProcessDataScope.All => "全部",
+        ProcessDataScope.DepartmentAndChildren => "本部门及下属部门",
+        ProcessDataScope.Department => "本部门",
+        ProcessDataScope.Self => "仅本人",
+        ProcessDataScope.SpecifiedDepartments => "指定部门",
+        _ => scope.ToString(),
+    };
+
+    private static String SubjectName(ProcessAdminSubject type, Int32 id) => type switch
+    {
+        ProcessAdminSubject.User => UserDisplay.Name(id),
+        ProcessAdminSubject.Role => Role.FindByID(id)?.Name ?? ("#" + id),
+        ProcessAdminSubject.Department => Department.FindByID(id)?.Name ?? ("#" + id),
+        _ => id.ToString(),
+    };
+
+    private static List<Int32> ParseIds(String? text)
+    {
+        var list = new List<Int32>();
+        if (text.IsNullOrEmpty()) return list;
+        foreach (var part in text!.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (Int32.TryParse(part, out var id) && id > 0 && !list.Contains(id)) list.Add(id);
+        }
+        return list;
     }
 }

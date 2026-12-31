@@ -277,10 +277,10 @@ public class HttpRuntimeTests
 
         await using var factory = new ApprovalApiFactory(_world);
         using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false });
-        // 办理类端点只校验登录：匿名请求由 ControllerBaseX 拦下，HTTP 200 + body 403（认证失败）
+        // 办理类端点只校验登录：匿名请求由 ControllerBaseX 拦下，HTTP 200 + body 401（认证失败；Cube 6.17 起为 401）
         var anon = await client.GetAsync("/api/Approval/Runtime/View?instanceId=1");
         var anonBody = JsonNode.Parse(await anon.Content.ReadAsStringAsync())!;
-        Assert.Equal(403, anonBody["code"]!.GetValue<Int32>());
+        Assert.Equal(401, anonBody["code"]!.GetValue<Int32>());
 
         // 角色零授权即可办理自己的单：菜单位不再把守办理类动作，边界在实体层
         var ownerToken = await Login(client, owner.Name, "pass1234");
@@ -367,7 +367,7 @@ public class HttpRuntimeTests
             instanceVersion = started["version"]!.GetValue<Int32>(),
         }));
 
-        // 零授权：特权位 403，由授权特性把守（区别于匿名的 body 403）
+        // 零授权：特权位 403，由授权特性把守（区别于匿名的 body 401）
         await Denied(client, "/api/Approval/Runtime/Candidates", token);
         await Denied(client, "/api/Approval/Runtime/Monitor", token);
 

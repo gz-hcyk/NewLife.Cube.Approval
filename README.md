@@ -12,6 +12,8 @@
 | `NewLife.Cube.Approval.Web` | 1.3.0 | 区域、菜单、办理/设计控制器，以及 `AddApproval` / `UseApproval`。依赖上一行 |
 | `NewLife.Cube.Approval.Mvc` | 1.3.0 | MVC 页面包（Razor）：拖拽式表单设计页与基于 bpmn-js 的流程定义界面，静态资源内嵌，调用 WebApi 包既有设计接口 |
 
+当前依赖 `NewLife.Cube` 6.17.2026.1202，核心包另依赖 `NewLife.XCode` 12.4.2026.1201。Cube 6.17 的 `AreaBase` 构造函数为两个参数，引用方必须用 6.17 重新编译，不能只升级宿主。
+
 本地打包（三个 nupkg 都要放进源；Web/Mvc 包依赖引擎包）：
 
 ```bash
@@ -144,6 +146,56 @@ ApprovalProcess.Validating += (process, definition) =>
 
 多租户相关测试见 `Approval.Tests/Round11Tests.cs`：写入回填、查询隔离、跨租户办理拒绝、管理后台全量、影子兼容、菜单双可见，以及非法租户头的 400 拒绝。
 
+## 办理页通用查询栏
+
+办理台（`samples/web` 的 `RuntimeDesk.vue`，`/Approval/Runtime`）的待办 / 抄送 / 已办 / 草稿 / 检索页签共用一条查询栏，条件由后端过滤（不是前端本地过滤）：
+
+| 条件 | 参数 | 口径 |
+|------|------|------|
+| 流程 | `processId` / `processName` | 实例 ProcessId 或流程名包含匹配 |
+| 标题 | `title` | 实例标题包含匹配 |
+| 发起人 | `initiatorId` / `initiator` | 发起人编号，或姓名/登录名关键字 |
+| 发起部门 | `departmentId` / `department` | 实例 DepartmentId，或部门名包含匹配 |
+| 发起时间 | `start` / `end` | 实例 `StartTime` 范围；只传日期时结束日按当天 23:59:59 |
+| 当前办理人 | `assigneeId` / `assignee` | 任务办理人编号，或姓名/登录名关键字 |
+| 指定办理人 | `handlerId` / `handler` | 任意历史任务（含已办、转办）的办理人，不要求仍在待处理 |
+| 流程状态 | `status` | 0 草稿 / 1 审批中 / 2 已通过 / 3 已驳回 / 4 已取消 / 5 已终止 / 6 待补充 |
+| 逾期 | `overdue` | `true` 只看已逾期、`false` 只看未逾期（任务级条件） |
+
+四个列表端点 `GET /api/Approval/Runtime/{Inbox,Done,Cc,Drafts}` 与 `GET /api/Approval/Runtime/Search` 都接受上述查询参数（与分页参数 `pageIndex`/`pageSize` 并用）；不传时行为与旧版一致。条件只过滤，不扩大「本人 + 有效委托」的可见底集：
+
+- 待办/已办/抄送：先取本人与有效委托范围内的任务，再按实例条件与办理人条件过滤；
+- 草稿：只查本人发起的草稿/待补充，状态条件未指定时强制收窄为草稿+待补充；草稿没有待处理审批任务，指定「当前办理人」「逾期」返回空；
+- 检索：先做可见性与隐藏字段脱敏，再套用通用条件，最后分页；「当前办理人」「逾期」按是否存在命中的待处理审批任务判定。
+
+响应行新增查询栏需要的字段：`processId/processName/initiatorId/initiatorName/departmentId/departmentName/startTime/instanceStatus/instanceStatusName`（任务行），草稿行同样带 `processName/departmentName/startTime/currentNode`。第 30 轮任务行再增加 `handleStatus/isReceived/currentNode/currentAssigneeNames`（见下节）。新建查询条件模型为 `ApprovalQuery`（核心包），任务分页方法 `InboxPage/DonePage/CcInboxPage` 增加带 `ApprovalQuery` 的重载。
+
+## 流程列表与流程管理设置
+
+审批管理下新增「流程列表」菜单（控制器 `InstanceController`，接口 `GET /api/ApprovalAdmin/Instance/List`）。它列出所有状态的审批流程实例，支持以下筛选：
+
+| 筛选 | 参数 | 口径 |
+|------|------|------|
+| 流程名称 | `processName` | 实例流程名包含匹配 |
+| 发起人 | `initiator`（姓名关键字）/ `initiatorId` | 实例发起人（UserId，代发起时为代发人） |
+| 当前办理人 | `assignee`（姓名关键字）/ `assigneeId` | 实例上还有待处理审批任务、且办理人命中该用户 |
+| 发起时间 | `start` / `end` | 实例 `StartTime` 范围；只传日期时结束日按当天 23:59:59 |
+| 状态 | `status` | 0 草稿 / 1 审批中 / 2 已通过 / 3 已驳回 / 4 已取消 / 5 已终止 / 6 待补充 |
+
+列表行返回实例编号、流程名称、标题、发起人、当前节点、当前办理人姓名、发起时间、状态；按编号倒序分页（`pageIndex` / `pageSize`，返回 `page.totalCount`）。
+
+### 数据范围：流程管理设置
+
+流程定义上增加「流程管理设置」（新表 `ApprovalProcessAdmin`），每行 = 流程 + 授权主体（用户 / 角色 / 部门）+ 数据范围。流程设计页列表的「流程管理」入口可增删规则，接口：
+
+- `GET /api/ApprovalAdmin/Process/Admins?processId=` —— 读取该流程的规则
+- `POST /api/ApprovalAdmin/Process/SaveAdmin` —— 新增规则（`subjectType` 1 用户 2 角色 3 部门，`dataScope` 1 全部 2 本部门及下属部门 3 本部门 4 仅本人 5 指定部门）
+- `POST /api/ApprovalAdmin/Process/DeleteAdmin` —— 删除规则
+
+规则语义：系统角色看全部；用户 / 角色 / 部门命中多条规则取并集；**流程未配置任何规则时默认仅本人**（发起人、代发人或业务主体，以及名下有待办任务或曾办理过的参与人，含有效委托范围内的代办人）。部门范围按实例的发起部门匹配：本部门 / 本部门及下属部门 / 指定部门（指定部门本身，不含下级）。
+
+前端：`samples/web/src/pages/approval/InstanceListView.vue` 已登记为专用页 `ApprovalAdmin/Instance`；MVC 包提供 `/ApprovalAdmin/InstanceList/Index` 页面（调同一 JSON 接口）。菜单权限沿用菜单查看位（Detail）。
+
 ## 工作台 KPI 部件
 
 Web 包内置三个魔方工作台 KPI 小卡（`NewLife.Cube.Widgets.IWidget`，`Category = "Approval"`），由 Cube 的 `WidgetManager` 自动扫描，出现在 `/api/Admin/Index/Dashboard` 的 `kpis` 与 `/Cube/Widget` 部件管理页中，无需额外注册。数字按当前登录用户统计，口径与办理台列表一致（含有效委托范围内的代办任务）：
@@ -154,7 +206,26 @@ Web 包内置三个魔方工作台 KPI 小卡（`NewLife.Cube.Widgets.IWidget`�
 | `ApprovalDone` | 审批已办 | `ApprovalTask.Done`（已同意/已驳回/已退回/已转办） | `/Approval/Runtime?tab=done` |
 | `ApprovalCc` | 未读抄送 | `ApprovalTask.CcInbox`（待已阅抄送） | `/Approval/Runtime?tab=cc` |
 
-三个部件都不设 `AdminOnly` 与 `Permission`（个人数据，所有登录用户可见），未登录时按 0 返回。宿主可用 Cube 自带的 `/Cube/Widget` 页启用/禁用或调整分组顺序（`Parameter` 表 `Widget.Enable` / `Widget.Group`）。`samples/web` 的仪表盘已接入并在顶部展示这三张卡，办理台支持 `?tab=done|cc` 直达对应页签。
+三个部件都不设 `AdminOnly` 与 `Permission`（个人数据，所有登录用户可见），未登录时按 0 返回。三者分别走 `ApprovalTask.InboxCount` / `DoneCount` / `CcInboxCount` 计数，不加载整张任务列表。宿主可用 Cube 自带的 `/Cube/Widget` 页启用/禁用或调整分组顺序（`Parameter` 表 `Widget.Enable` / `Widget.Group`）。`samples/web` 的仪表盘已接入并在顶部展示这三张卡，办理台支持 `?tab=done|cc` 直达对应页签。
+
+## 办理时限与逾期
+
+第 27 轮新增节点级办理时限与逾期提醒。超时动作只有**提醒/逾期标记**一档：不改审批结果、不自动通过或驳回，逾期后办理人仍可正常办理。
+
+- **节点时限**：审批节点可配 `timeoutMinutes`（分钟）。`0` 沿用流程级默认 `defaultTimeoutMinutes`（存在流程版本 `Definition` JSON），`-1` 表示本节点不限时。两个设计器（Vue 流程设计页、MVC bpmn-js 页）都可配置；发布后落 `ApprovalNode.TimeoutMinutes`。
+- **任务到期**：到达节点生成待办时算 `ApprovalTask.DueTime`（`< 1900` 的哨兵值表示无期限，抄送不设时限）。
+- **逾期扫描**：`ApprovalOverdue.Scan(now, max)` 把 `DueTime<=now` 且仍待处理的任务置 `IsOverdue=true`、写一条「逾期提醒」历史（`action=overdue`，系统操作人 0），并发由条件更新保证只成功一次；同时触发 `ApprovalHost.TaskOverdue`（参数任务编号），宿主可订阅发提醒。
+- **定时作业**：Web 包内置 `ApprovalOverdueJob`（`ICubeJob`，`[CronJob("ApprovalOverdue", "0 */5 * * * *", Enable = false)]`），随魔方 `CronJob` 自动注册但**默认不启用**，到「定时作业」页开启或调整表达式。
+- **列表与筛选**：`Runtime/{Inbox,Done,Cc}` 的任务行带 `dueTime` / `isOverdue` / `overdueRemindTime`；查询条件加 `overdue`（`true` 只看已逾期、`false` 只看未逾期）。办理台展示「时限」列与详情提示条。
+
+## 接收待办与办理状态（第 30 轮，下游回灌）
+
+本节的通用能力由下游固定资产与低值易耗品系统（Assets）回灌，不依赖任何业务表：
+
+- **接收待办**：`POST /api/Approval/Runtime/Receive`，请求体 `{ "taskId": "...", "requestId": "..." }`；引擎入口 `ApprovalInstance.Receive(taskId, operatorUserId, requestId, clientIp)`。办理人对自己（或有效委托范围内）的待处理审批任务打「已接收」标记，只写一条 `action=receive`、`actionName=接收` 的 `ApprovalHistory`，不改变任务状态、不推进流程、不增加实例版本。同一任务重复接收幂等（即使换了请求号也只留一条）；非办理人 4031、任务已处理 4092、缺请求号 4001。
+- **办理状态**：`Runtime/{Inbox,Done,Cc}` 任务行（以及详情里的 `tasks`）新增 `handleStatus`、`isReceived`、`currentNode`、`currentAssigneeNames`。`handleStatus` 在审批中按「是否有人接收待办」显示 `未接收` / `办理中`，终态直接显示实例状态名；`currentNode` / `currentAssigneeNames` 取实例当前待处理审批任务（实例级），与任务行自己的 `nodeName` / `assigneeName`（任务级）区分。
+- **指定办理人筛选**：`ApprovalQuery` / `RuntimeQueryInput` 新增 `HandlerId` / `Handler`（编号或姓名关键字），匹配任意历史任务（含已办、转办）的办理人；只匹配当前待处理任务的是 `AssigneeId` / `Assignee`。
+- **示例办理台**：`RuntimeDesk.vue` 的待办 / 抄送 / 已办 / 草稿 / 检索页签共用查询栏；任务列表显示「发起人 / 发起时间 / 当前节点 / 当前办理人 / 办理状态」，未接收的待办行可直接点「接收」。
 
 ## 可选的 TDesign 页面
 
@@ -166,6 +237,8 @@ NuGet 包不带前端。`samples/web` 是一份完整的魔方 TDesign 壳，用
 - `ApprovalAdmin/Process` → 流程设计
 
 没有这些页时，接口仍然可用。办理和委托控制器没有 `GetPage`，通用实体列表打不开它们。
+
+办理台列表（`/api/Approval/Runtime/{Inbox,Done,Cc,Search}`）接受魔方内置分页参数 `pageIndex` / `pageSize`，无参取第 1 页 20 条；响应 `data` 仍是数组，分页块在顶层 `page`（`PageModel`，含 `totalCount`）。`Candidates` 只有显式带 `pageIndex` 或 `pageSize` 时才分页，并支持 `keyword` 按登录名 / 昵称 / 手机 / 邮箱包含匹配。
 
 ### MVC 页面（Razor + bpmn-js）
 
@@ -225,3 +298,41 @@ npm run dev
 - 完整学籍系统。不建学籍、班级和辅导员档案。
 - 令牌表。并行汇聚看任务状态，排他选择记在审批历史的 `choose` 上。
 - 流程图上拖拽改线。设计页和办理详情里的图只读。
+
+## 表单子表（table 字段，第 28 轮）
+
+表单字段类型在原有 10 类之外新增第 11 类 **子表 `table`**（明细行）：报销多行、会议多参会人这类单据用它。
+
+```json
+{"key":"items","label":"费用明细","type":"table","required":true,"columns":[
+  {"key":"name","label":"项目","type":"text","required":true},
+  {"key":"amount","label":"金额","type":"amount","required":true},
+  {"key":"kind","label":"类型","type":"select","options":[{"label":"交通","value":"traffic"}]}
+]}
+```
+
+- **列类型**：只允许 9 类标量字段（text / textarea / number / amount / date / select / multiSelect / user / department / switch），**不允许嵌套子表**；列可配必填、选项、最大长度、数值范围与默认值。
+- **值校验**：子表值是对象数组（最多 200 行），逐行校验列必填、列类型/范围/选项；未知列报 4221 并定位到「子表名第N行」。
+- **表达式边界**：子表字段只支持外层 `visible` / `requiredWhen`，**不支持 `compute`**；子表列不进入表达式作用域。
+- **渲染**：`FormFieldInput`/`SubTableField` 按列定义渲染行内控件（只读态显示文本）；Vue 表单设计页与 MVC 表单设计页都已支持子表列配置。
+- **检索**：子表不参与关键字检索（`SearchableKeys` 只认顶层键）；行数据存 `ApprovalFormData.Data` JSON，不单独建表。
+
+## 流程条件表达式（第 29 轮）
+
+排他网关上两种条件写法**二选一**，办理人规则新增 `expression` 类型：
+
+```json
+// 出线条件：表达式写法（与 field/op/value/logic 互斥）
+{"key":"e2","from":"x","to":"a","priority":1,
+ "condition":{"expr":"days >= 3 && leaveType == 'personal' && applicant.departmentId > 0"}}
+
+// 办理人：表达式返回用户编号（单个、数组或逗号分隔）
+{"key":"a","type":"approve","name":"审批","mode":"any",
+ "assignee":{"type":"expression","expr":"days <= 1 ? approverId : [approverId, deputyId]"}}
+```
+
+- **表达式能力**：复用第 22 轮的 `FormExpression` 沙箱（Jint，2000 语句 / 200ms / Interop 关闭）。可引用表单字段与 `applicant` / `initiator` / `instance`；可用 `IF`、`AND`、`OR`、`NOT`、`SUM`、`MAX`、`MIN`、`ROUND`、`ABS`、`CEIL`、`FLOOR`、`LEN`、`CONCAT`、`LEFT`、`RIGHT`、`MID`、`TRIM`、`UPPER`、`LOWER`、`INCLUDES`、`EMPTY`、`COALESCE`、`NUM`、`STR`、`NOW`、`TODAY`、`DAYS`。禁 `eval`/`Function` 等绕过白名单的调用。
+- **缺失字段**：出线条件与办理人表达式求值时，缺失的字段按 `null` 参与，条件不成立走默认出线，不会把单据卡死（表单联动仍按第 22 轮约定对未定义名字报 4221）。
+- **校验**：保存草稿/发布时校验语法与白名单（4222）；设计页的 `ValidateDesign` 还会按绑定的表单 schema 核对表达式引用的字段是否存在，错误落到 `edge`/`node` 定位。
+- **办理人表达式边界**：纯表达式只返回用户编号，沙箱里不查库（不支持 `ROLE()`/`DEPT()` 之类）；要按角色/部门找人仍用结构化规则。
+- **设计器**：Vue 流程设计页连线条件可选「表达式」写法、节点办理人可选「表达式办理人」、试算弹窗可填模拟表单值；MVC bpmn-js 设计页属性面板同步支持。

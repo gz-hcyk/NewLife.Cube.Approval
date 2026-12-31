@@ -588,3 +588,231 @@ README 与本文同步：现行权限位模型、13 张表/6 处双可见菜单�
 - 指标只覆盖待办/已办/未读抄送三项，不含超时、按流程分布等统计；`ApprovalTask` 无到期字段，不做逾期统计。
 - KPI 为实时查询（每人最多 3 条列表查询），未加缓存；数据量增大后可改 `FindCount` 并注意不要丢掉委托展开与租户过滤。
 - 跳转地址按需求方确认使用 `/Approval/Runtime` 系列（samples/web 会补 `/entity/` 前缀；其他 SPA 宿主若路由形态不同可自行调整）。
+
+## 第 24 轮：流程列表 + 流程管理设置（数据范围）
+
+日期：2026-12-30。需求：审批管理增加流程列表，显示所有状态流程，支持按流程名称、发起人、当前办理人、发起时间范围、状态查询；权限按需求方补充为「流程定义增加流程管理设置，可按用户 / 角色 / 部门设置数据范围（本人、本部门、本部门及下属部门、全部、指定部门）」。
+
+### 数据模型
+
+1. 新表 `ApprovalProcessAdmin`（手写实体，`ITenantScope`，带 TenantId + 框架审计列）：`ProcessId`、`SubjectType`（`ProcessAdminSubject` 1 用户 2 角色 3 部门）、`SubjectId`、`DataScope`（`ProcessDataScope` 1 全部 2 本部门及下属部门 3 本部门 4 仅本人 5 指定部门）、`DepartmentIds`（逗号分隔，仅指定部门生效）。枚举追加在 `ApprovalEnums.cs`，表定义补进 `Model.xml`。
+2. 数据范围解析 `ApprovalProcessAdminScope`：`BuildListFilter(user)` 汇总当前用户可见的所有实例条件；`BuildFilter(user, processId)` 单流程版本；`Matches(user, rule)`（用户编号 / 角色编号 ∈ `GetRoleIDs()` / 部门编号）；`ScopeExpression` 按范围展开；`SelfExpression` 含实例 `UserId` / `ProxyUserId` / `SubjectUserId` 与任务参与（含有效委托代办）。系统角色（`role.IsSystem`）返回 null 表示不受限。规则语义：命中规则的流程按规则范围并集，未命中任何规则的流程默认仅本人。
+3. 部门范围按实例 `DepartmentId`（发起部门）匹配：本部门 = `DepartmentId == 用户部门`；本部门及下属 = 用户部门及全部下级（`DepartmentAndChildren` 一次读部门表在内存展开，避免递归查询）；指定部门 = 规则 `DepartmentIds` 列表（不含下级）。
+
+### Web 接口
+
+4. `InstanceController`（`/api/ApprovalAdmin/Instance`，`[Menu(15, true, Icon="list", Mode=Admin|Tenant)]`，`[ApprovalAdminArea]`）：`GET List` 参数 `processName`（流程名包含）、`initiator`（姓名关键字，匹配登录名或显示名）/ `initiatorId`、`assignee` / `assigneeId`（当前办理人：存在 `Kind=Approve & Status=Pending` 任务且办理人命中）、`start` / `end`（`StartTime`，只传日期时 end 补到 23:59:59.999）、`status`（0–6）、`pageIndex` / `pageSize`；返回行含 `instanceId/no/title/processId/processName/initiatorId/initiatorName/subjectUserId/subjectName/proxyUserId/proxyName/currentNode/currentAssignees/currentAssigneeNames/startTime/endTime/status/statusName/round/version`，扩展字段 `page{pageIndex,pageSize,totalCount,pageCount}`。查询必须带恒真条件 `_.Id > 0` 以经过表达式路径并附加租户过滤。
+5. `ProcessController` 新增 `Admins(processId)`、`SaveAdmin`、`DeleteAdmin` 三个接口（读用 Detail 位，写用 32 位），读写 `ApprovalProcessAdmin`。
+6. 菜单权限沿用菜单查看位（Detail）；测试里需先登录触发 `UseCube` 扫描再授 `PermissionFlags.All` 给测试角色。
+
+### 前端
+
+7. `samples/web/src/pages/approval/InstanceListView.vue`：五个筛选（流程名称输入、发起人姓名输入、当前办理人姓名输入、发起时间范围 `t-date-range-picker`、状态下拉）+ 表格列（实例编号/流程名称/标题/发起人/当前节点/当前办理人/发起时间/状态）+ 分页；登记 `specialControllers.ts` 的 `ApprovalAdmin/Instance`。发起人 / 当前办理人用姓名关键字而不是选人下拉，避免依赖 256 特权位与 `Candidates` 全量目录。
+8. `ProcessDesignView.vue` 列表操作列增加「流程管理」入口：抽屉内维护当前流程的规则（授权主体类型切换 用户/角色/部门、主体下拉、数据范围、指定部门多选、规则列表与删除）。
+9. MVC 包新增 `InstanceListController`（`/ApprovalAdmin/InstanceList/Index`，`[Menu(16, true, Icon="list", Mode=Admin|Tenant)]`，`[ApprovalDesignArea]`）与自包含 Razor 视图，页面 JS 带 token 调 `/api/ApprovalAdmin/Instance/List`，无外部依赖（沿用 ProcessDesign 的自包含风格）。
+
+### 测试与验证
+
+- 新增 `Approval.Tests/Round24Tests.cs` 6 个用例：默认范围（非系统仅本人 / 系统全部）、五档范围展开、角色与部门主体规则命中、HTTP 全链路五项筛选与范围约束（含路人配置全部后可见、未登录 401）、流程管理设置 CRUD、MVC 页面渲染与菜单 Admin|Tenant 双可见。
+- 全量 `dotnet test` **103/103 通过**（97 存量 + 6 新增）；`samples/web` 的 `vue-tsc --noEmit` 与 `vite build --mode release`（临时 outDir）通过。
+
+### 待注意
+
+- 新建 `ApprovalProcessAdmin` 为新增表：宿主升级后 XCode 自动建表；若宿主对审批表清单或数据权限拦截器有额外注册，需补上这张表。
+- `BuildListFilter` 中规则命中流程的规则条件会带 `ProcessId == rule.ProcessId`，未命中规则的流程用 `ProcessId.NotIn(已覆盖流程)` 限定默认仅本人。
+- `InstanceController` 在 Web 包中新增 `using TaskStatus/TaskKind` 别名，避免与 `System.Threading.Tasks.TaskStatus` 冲突。
+- 本轮启动演示后端曾占用 DLL 导致 `dotnet test` 编译锁文件；测试前需先停掉运行中的宿主进程。
+
+## 第 26 轮：审批办理页通用查询栏
+
+日期：2026-12-31。需求：办理台增加通用查询栏，支持按流程、标题、发起人、发起部门、发起时间范围、当前办理人、流程状态查询。经确认：覆盖待办/抄送/已办/草稿四个页签，由后端统一过滤，当前办理人可查任意人（不扩大可见性底集）。
+
+### 查询模型（核心包）
+
+1. 新增 `ApprovalQuery`（`NewLife.Cube.Approval/ApprovalInstanceQuery.cs`）：`ProcessId/ProcessName/Title/InitiatorId/Initiator/DepartmentId/Department/Start/End/Status/AssigneeId/Assignee`。`BuildInstanceExpression()` 构造实例级条件（流程/标题/发起人/部门/时间范围/状态），`MatchInstanceIds()` 取匹配实例编号集合，`ResolveAssigneeIds()` 解析办理人编号集合，`HasInstanceFilter` / `HasAny` 判断有无条件。用户解析：有编号用编号，只给姓名时按登录名或显示名包含匹配。
+2. `ApprovalTask.InboxPage/DonePage/CcInboxPage` 增加带 `ApprovalQuery` 的重载（`Page(userId, exp, page, query)`）：先按原口径取「本人 + 有效委托」底集，再按条件过滤（实例条件转匹配编号、办理人条件按 AssigneeId），排序分页口径不变。旧重载保持不变。
+3. 无参 `FindAll()` 不过租户拦截器：`MatchInstanceIds()` 用带恒真条件的表达式查询 `ApprovalInstance.FindAll(exp, null, "Id", 0, 0)`；空结果用 `1 = 0` 恒假表达式。
+
+### Web 接口（Web 包）
+
+4. 新增 `RuntimeQueryInput`（`RuntimeModels.cs`，`ToQuery()` 转 `ApprovalQuery`）；`GET /api/Approval/Runtime/{Inbox,Done,Cc,Drafts}` 增加 `[FromQuery] RuntimeQueryInput? query = null`，与 `pageIndex`/`pageSize` 并用，不传时行为与旧版一致。
+5. `Drafts` 改造：支持条件过滤与 `page` 块（默认 20 条/页）；状态条件未指定时强制收窄为草稿+待补充（指定其他状态自然无结果）；草稿没有待处理审批任务，指定当前办理人返回空；行新增 `processName/departmentName/startTime/currentNode/currentAssigneeNames`。
+6. `DescribeTask` 增加实例信息：`processId/processName/initiatorId/initiatorName/departmentId/departmentName/startTime/instanceStatus/instanceStatusName`；新增 `DescribeTasks` 批量描述（一次查出实例，避免 N+1）。三个列表端点改用批量描述。
+
+### 前端（samples/web）
+
+7. `RuntimeDesk.vue`：待办/抄送/已办/草稿四个页签共用 `.query-bar`（流程下拉、标题、发起人、发起部门下拉、发起时间范围、当前办理人、流程状态下拉 + 查询/重置）；`queryStatusOptions` 在草稿页签多一个「草稿(0)」。查询条件 `queryParams()` 空值不传；切页签不重置、点查询回到第 1 页；`onQueryReset` 清空后重载。
+8. 表格列：待办/抄送/已办增加「流程」列；草稿列增加「流程 / 发起时间 / 状态」并按草稿/待补充显示状态文案；草稿表格改走服务端分页（`pagination` + `disable-data-page`）。`ensureQueryLookups()` 首次进入时加载流程与部门选项（失败不阻断）。「检索」页签保留原有事由检索栏。
+
+### 测试与验证
+
+- 新增 `Approval.Tests/Round26Tests.cs` 3 个用例：`Query_expression_builds_only_when_conditions_present`（条件构造与空条件返回 null）、`Inbox_and_done_filter_by_query_conditions`（流程/名称/标题/发起人姓名与编号/部门编号与名称/时间范围/状态/当前办理人，且不相干人查不到）、`Runtime_lists_accept_query_over_http`（HTTP 五端点带查询参数与不带参数对照，含撤回成草稿后的草稿查询与草稿指定办理人返回空）。
+- 全量 `dotnet test` **112/112 通过**（上轮 109 + 3）；`samples/web` 的 `vue-tsc --noEmit` 与 `vite build --mode release`（临时 outDir）通过。
+
+### 待注意
+
+- 查询栏条件只做收窄过滤，不扩大可见性底集：待办/已办/抄送仍以「本人 + 有效委托」为底，草稿仍以本人发起的草稿/待补充为底。
+- 测试环境偶发 SQLite `attempt to write a readonly database`（第 16 轮已知瞬时窗口），单跑即过，非本轮代码问题。
+- 并行会话（第 25 轮）对 `RuntimeController` 的 `BuildPage`/`BuildPage.ToModel` 与 `ApprovalTask.Biz` 分页实现已合入，本轮在其上扩展，未改动既有分页方法签名。
+
+## 第 27 轮：时限与逾期（节点时限 + 逾期扫描提醒）
+
+日期：2026-12-31。调研结论（`docs/research-2026-12-workflow-form-engines.md`）把「无逾期/时限」列为生产门槛缺口；本轮补齐，超时动作取**仅提醒/逾期标记**（不改审批结果），配置取**节点级 + 流程级默认**，调度用**魔方 CronJob**（用户已确认）。
+
+### 数据模型
+
+1. `ApprovalTask` 新增 3 列：`DueTime`（到期时间；`< 1900` 的哨兵值表示无期限，与 `PrincipalAgent.Expire` 同一约定）、`IsOverdue`（是否已逾期）、`OverdueRemindTime`（最近一次提醒时间）；新增索引 `IX_ApprovalTask_Status_DueTime`。
+2. `ApprovalNode` 新增 `TimeoutMinutes`（办理时限，分钟）：`>0` 按本节点、`0` 回退流程级默认、`-1` 本节点不限时。流程级默认时限 `defaultTimeoutMinutes` 存版本 `Definition` JSON（新增 `FlowGraph.DefaultTimeoutMinutes`），不单列。
+3. `FlowNode.TimeoutMinutes` 写进 FlowGraph JSON；`FlowGraph.CollectErrors/Validate` 校验：审批节点只接受正数或 -1，非审批节点不允许配时限（4222）。
+
+### 引擎（NewLife.Cube.Approval）
+
+4. `ApprovalInstance.ResolveDueTime(inst, node, kind, now)`：抄送不设时限；`node.TimeoutMinutes>0` 用它；`=0` 回退版本定义里的 `defaultTimeoutMinutes`；`-1` 或都无返回 `DateTime.MinValue`。`CreateTask` 落 `DueTime`。
+5. 新增 `ApprovalOverdue`：`Scan(now, max)` 查 `Status=Pending & Kind=Approve & IsOverdue=false & DueTime>=1900-01-01 & DueTime<=now`，`DueTime` 升序，逐条 `MarkOverdue`；`MarkOverdue` 用条件更新 `WHERE Id AND Status=Pending AND IsOverdue=false` 保证并发只成功一次，成功后追加一条历史（`action=overdue` / `actionName=逾期提醒` / `OperatorId=0` / `RequestId=overdue-{taskId}`，`TenantId` 从任务带入，`CreateTime=now`）并触发 `ApprovalHost.TaskOverdue`。
+6. `ApprovalHost` 新增 `TaskOverdue` 事件（参数任务编号），逐订阅者隔离异常，与 `InstanceChanged` 同约定。
+7. `ApprovalQuery` 新增 `Overdue`（bool?）与 `HasTaskFilter`；`ApprovalTask.FilterByQuery` 增加按 `IsOverdue` 过滤。
+
+### Web（NewLife.Cube.Approval.Web）
+
+8. `RuntimeController.DescribeTask` 输出 `dueTime`（空串表示无期限）、`isOverdue`、`overdueRemindTime`；`RuntimeQueryInput` 新增 `Overdue`。
+9. `ProcessController.Design` 节点输出新增 `timeoutMinutes`。
+10. 新增 `ApprovalOverdueJob`（`NewLife.Cube.Jobs.ICubeJob`，`[CronJob("ApprovalOverdue", "0 */5 * * * *", Enable = false)]`）：随 `AddCube` 的 `AddCubeJob` + `JobService.ScanJobs` 自动注册到魔方 `CronJob` 表；**默认不启用**（与 Cube 自带 `AttachmentCleanJob` 一致），由管理员在「定时作业」页开启或改表达式。`Execute` 支持参数传单次上限。
+
+### 前端
+
+11. `ProcessDesignView.vue`：审批节点属性新增「办理时限」输入（分钟，0 沿用默认 / -1 不限）；`NodeRow/RawNode/loadGraph/payload/snapshot/duplicateNode` 全链路处理 `timeoutMinutes`。
+12. `mvc` bpmn-js：`approval-bpmn-core.js` 双向读写 `approval:timeout`（approve 节点且非 0 时才写属性），`approval-bpmn-ui.js` 属性面板新增「办理时限（分钟）」。
+13. `RuntimeDesk.vue`：查询栏新增「逾期」下拉（已逾期/未逾期），表格新增「时限」列（逾期显示「已逾期（到期时间）」，否则显示到期时间，抄送/草稿显示 `-`），详情抽屉在 `activeTask.isOverdue` 时展示错误提示条与「办理时限」项。
+
+### 测试与验证
+
+- 新增 `Approval.Tests/Round27Tests.cs` 6 个用例：`FlowGraph_validates_node_timeout_minutes`、`Task_due_time_uses_node_timeout_then_process_default`、`Overdue_scan_marks_overdue_once_and_writes_history`、`Overdue_scan_skips_future_and_unlimited_tasks`、`Runtime_list_exposes_overdue_fields_and_filter`、`Overdue_job_is_declared_and_executable`。
+- 全量 `dotnet test` **118/118 通过**（112 存量 + 6 新增）；`samples/web` 的 `vue-tsc --noEmit` 与 `vite build --mode release` 通过；bpmn 转换核心 `toBpmnXml`/`fromElements` 的 `timeoutMinutes` 往返用 Node 冒烟验证。
+
+### 边界与未做
+
+- 超时动作只有「提醒/逾期标记」一档：不自动通过、不自动驳回、不转交管理员（按需求方确认）。逾期后办理人仍可正常同意/驳回/退回/转办/加签。
+- 逾期扫描按全局跨租户运行（CronJob 上下文 `TenantId=0`）；若宿主在租户上下文内手动调用 `Scan`，会被 `TenantInterceptor` 自动收窄到当前租户——这是预期行为，不是缺陷。
+- 待办列表排序仍以 `ReceiveTime desc, Id desc` 为准，未把逾期置顶（P2 可选优化）。
+- 流程级默认时限只存 `Definition` JSON，没有独立列/UI 字段；设计器暂只暴露节点级时限。
+- 本轮未动 `ApprovalTask.Inbox/InboxPage` 既有排序与委托合并口径。
+
+## 第 28 轮：表单子表 table 字段（明细行）
+
+日期：2026-12-31。调研（`docs/research-2026-12-workflow-form-engines.md`）把「表单缺子表（明细行）」列为表单表达力天花板缺口，本轮补齐。需求确认（用户三问）：列类型=9 类标量 + user/department；表达式=仅外层显隐/条件必填；两套设计页（Vue + MVC Razor）同步支持。
+
+### 引擎（NewLife.Cube.Approval）
+
+1. `FormSchema.Types` 新增 `table`（11 类字段）；新增 `FormSchema.ColumnTypes`（9 类标量：text/textarea/number/amount/date/select/multiSelect/user/department/switch，不含 table）。
+2. `FormField` 新增 `Columns`。`ReadField` 在 `type=table` 时读 `columns`：列缺 key、列 key 重复、列类型不在 `ColumnTypes`（含嵌套 table）、下拉列无选项、列默认值不合法、columns 为空、非子表声明 columns、子表配 `compute` 全部 4222 拒绝。`ReadColumn` 按列校验必填/选项/长度/范围/默认值，复用顶层 `ValidateValue`。
+3. `ValidateValue` 新增 table 分支：值必须是数组（最多 200 行）；每行必须是对象；逐列判必填（null / 空串 / 空数组）、逐列走 `ValidateValue`（错误消息前缀「子表名第N行：」，未知列报「包含未知列」）。
+4. `FieldRules.Views` 把 `field.Columns` 映射为 `FieldView.Columns`（列定义子集：key/label/type/required/placeholder/hint/maxLength/min/max/options/default）。
+5. `FormSchema.Keys` 只取顶层键，子表列不进入表达式引用作用域（子表 `visible` 可引用顶层字段，外部字段不能引用列）；`SearchableKeys` 只收顶层 key（子表标 search 时 `TextOf` 返回 null，不写字段值索引）。
+6. 运行时链路未改：`GuardStart`/`Merge`/`ValidateStart`/`ValidateHandle` 对 table 值按顶层字段处理（可编辑则整体替换行数组，只读/隐藏走既有判断），`FormRuntime.Apply` 不去 scope 写子表列（仅按顶层键取值）。
+
+### 前端（samples/web）
+
+7. `formField.ts`：`FieldType` 新增 `table`；新增 `FieldColumn` 接口与 `TABLE_COLUMN_TYPE_OPTIONS`（列类型下拉，9 类标量）；`FIELD_TYPE_OPTIONS` 新增「子表」；`DesignField` 新增 `columns?`；`fieldError` 覆盖子表列校验（至少一列、列键规则/重复、嵌套、下拉列选项）；`supportsDefault` 对 table 返回 false。
+8. 新增 `SubTableField.vue`：按列定义渲染行内控件（文本/数字/金额/日期/下拉/多选/用户/部门/开关），支持添加行、删除行、只读文本态；值为对象数组。
+9. `FormFieldInput.vue`：新增 `table` 分支转发 `SubTableField`。
+10. `FormDesignView.vue`：属性面板新增「子表列」编辑（列键/列名/类型/必填/下拉选项增删），`readFields`/`schemaText`/`columnsJson`/`newField`/`previewValues`/`previewText` 全链路支持 columns。
+11. `RuntimeDesk.vue`：`normalizeField` 透传 `columns`；`missingRequired` 对空数组已按必填拦截（第 25 轮既有逻辑）。
+
+### MVC 表单设计页（NewLife.Cube.Approval.Mvc）
+
+12. `FormDesign/Index.cshtml`：palette 新增「子表」；`TYPE_LABELS` 加 table，新增 `COLUMN_TYPE_LABELS`；`fieldError` 同步子表列校验；`schemaText` 输出 `columns`；属性面板新增子表列编辑（键/名/类型/必填/选项增删）；预览显示「子表（N 列）」。
+
+### 测试与验证
+
+- 新增 `Approval.Tests/Round28Tests.cs` 5 个用例：`Table_schema_check_rejects_bad_columns`、`Table_columns_are_exposed_in_views_and_excluded_from_keys`、`Table_values_validate_row_by_row`、`Table_field_round_trips_through_start`、`Table_outer_visible_and_required_when_expressions`。
+- 全量 `dotnet test` **123/123 通过**（118 存量 + 5 新增）；`samples/web` 的 `vue-tsc --noEmit` 与 `vite build --mode release` 通过；MVC Razor inline JS 用 Node 做语法检查通过。
+
+### 边界与未做
+
+- 子表不支持计算表达式与列级聚合（`SUM(明细.amount)` 这类语法未做，按需求方确认仅外层显隐/必填）。
+- 子表不参与关键字检索（`SearchableKeys` 只认顶层键）；子表行不单独建表，值存 `ApprovalFormData.Data` JSON。
+- 子表列不支持 user/department 之外的复杂类型、不支持文件/图片等未在 `FormSchema.Types` 的类型；最大 200 行（超限 4221）。
+- 子表外层显隐/必填表达式里引用顶层字段可用，但引用子表列会因列不在 `Keys` 中而报 4222（设计期提示按引用不存在处理）。
+- MVC 设计页的子表列编辑为原生 DOM 实现，仅支持基础编辑（列键/列名/类型/必填/下拉选项）；列级 placeholder/hint/maxLength/min/max 在 Vue 设计页与 schema 中支持、MVC 设计页未暴露输入框。
+
+## 第 29 轮：流程条件表达式（出线条件 + 办理人表达式）
+
+日期：2026-12-31。调研（`docs/research-2026-12-workflow-form-engines.md`）把「流程条件表达式 / 办理人动态表达式」列为与 Flowable `${approverList}` 对位的缺口，本轮复用第 22 轮的 Jint 沙箱补齐。需求确认（用户三问）：出线条件=结构化条件旁新增表达式二选一；办理人表达式=纯表达式返回用户编号（沙箱不查库）；范围=Vue 设计器 + MVC bpmn 设计器 + 试算。
+
+### 引擎（NewLife.Cube.Approval）
+
+1. `FlowCondition` 新增 `Expr`：与结构化条件（`field/var/op/value/logic/items`）二选一；`CheckCondition` 拒绝混填、校验语法与白名单（`FormExpression.Check(..., allowUnknownFields: true)`，字段存在性由宿主按表单 schema 另查）。
+2. `FlowGraph.ConditionMatch` 新增表达式分支：`FormRuntime.BuildScope` 构造作用域后 `FormExpression.Eval(..., fillMissing: true)`，`FormRuntime.Truthy` 判真；求值失败按不命中处理（走默认出线），不把单据卡死。
+3. `FlowGraph.CheckExpressionFields(schema)` 新增：按已发布表单的 key 集合核对表达式条件/表达式办理人引用的字段，返回 (scope, key, message) 清单；`ApprovalProcess.Publish` 在绑定表单版本后调用，未命中字段直接 4222 拒绝发布（设计页 `ValidateDesign` 复用同一方法）。
+4. `FlowAssignee` 新增 `Expr`，`Type` 白名单加 `expression`：`Validate`/`CollectErrors` 校验非表达式规则不得带 `expr`、表达式规则必须填表达式并过白名单；`Validation` 里表达式为空/语法错报 4222。
+4. `ApprovalInstance.ResolveAssignees` 新增 `case "expression"`：读表单值 + 发起人构造作用域求值，结果接受单个数字、数组、逗号分隔串（`ParseUserIds`），按编号取启用用户；新增公开 `ResolveExpressionAssignees(inst, expr, nodeName)` 与 `ResolveExpressionIds(expr, formJson, applicantUserId, applicantDepartmentId, nodeName)`（试算不读库）。解析不出用户由调用方按既有 4223 报错。
+5. `FormExpression.Check` 新增 `allowUnknownFields` 参数（流程定义校验用）：只查语法、函数白名单与禁用调用，不核对自由标识符是否在字段集合；新增 `FreeIdentifiers` 供宿主对照表单 schema 找未知字段。
+6. `FormExpression.Visit` 新增调用位置检查：`CallExpression` 的 callee 必须是白名单函数，`eval`/`Function`/`require`/`import`/`process`/`globalThis`/`window`/`document` 一律禁用（含成员访问链），堵住「自己声明同名函数绕过白名单」的路。
+7. `FormExpression.Eval` 新增可选参数 `fillMissing`（默认 false，第 22 轮「未知名字报 4221」的约定保持不变）：为 true 时把自由标识符里缺失的字段预置为 null，使 `with(scope)` 不抛 ReferenceError，缺失字段按不命中走默认出线。
+
+### Web（NewLife.Cube.Approval.Web）
+
+8. `ProcessController.ValidateDesign`：表达式条件/表达式办理人引用不存在的字段报 `edge`/`node` 定位错误（`FormExpression.FreeIdentifiers` 对照表单 schema）。
+9. `ProcessController.PreviewAssignees`：新增 `expression` 分支，按模拟表单值求值 `ResolveExpressionIds` 并解析用户，无编号或用户不存在给出可读警告（不抛异常）。
+10. `ProcessController.AssigneeLabel` 加 `expression` → 「表达式办理人」。
+
+### 前端（samples/web）
+
+11. `ProcessDesignView.vue`：连线条件新增「表达式」写法（`t-textarea`，`conditionPayload` 输出 `{expr}`）；节点办理人下拉新增「表达式办理人」与表达式输入；`loadGraph`/`payload`/`blankAssignee` 全链路处理 `expr`；试算弹窗新增「表单值」JSON 输入（并入手动值，再由辅导员/联系人编号覆盖）；`flowChart.ts` 的 `conditionCaption`/`edgeCaption` 增加表达式分支（超 24 字符截断）。
+12. `flowChart.ts` 的 `ConditionNode`/`EdgeLike` 增加 `expr` 字段，图例支持表达式条件。
+
+### MVC 设计页（NewLife.Cube.Approval.Mvc）
+
+13. `approval-bpmn-core.js`：`normalizeAssignee` 保留 `expr`；`conditionCaption` 增加表达式分支。
+14. `approval-bpmn-ui.js`：连线条件写法下拉加「表达式」并渲染 textarea，`readCondition`/`buildPayload`/`logicSel` 切换支持 `expr`；办理人规则加「表达式办理人」及表达式 textarea；切换规则时清理不相关的 `expr`。
+
+### 测试与验证
+
+- 新增 `Approval.Tests/Round29Tests.cs` 7 个用例（含发布前校验）：`Choose_evaluates_expression_conditions_and_falls_back_to_default`、`FlowGraph_validates_expression_conditions`、`Expression_assignee_resolves_users_from_form`、`FlowGraph_validates_expression_assignee`、`Validate_design_reports_unknown_fields_in_expressions`、`Preview_assignees_evaluates_expression_assignee`、`Publish_rejects_expression_referencing_unknown_field`。
+- 全量 `dotnet test` **130/130 通过**（123 存量 + 7 新增）；`samples/web` 的 `vue-tsc --noEmit` 与 `vite build --mode release` 通过；bpmn 核心 `toBpmnXml`/`fromElements` 的表达式条件与表达式办理人往返用 Node 冒烟验证。
+
+### 边界与未做
+
+- 表达式办理人只返回用户编号，不支持 `ROLE()`/`DEPT_MANAGER()` 之类查库函数（按用户确认的「纯表达式」边界）；需要按角色取人仍用结构化规则。
+- 表达式条件在 `CheckCondition` 阶段不校验字段是否存在（流程定义不随图带表单 schema）；由 `ValidateDesign` 与发布前校验按表单 schema 核对，未命中字段报 4222 或落到校验清单。
+- 表达式求值失败（运行期）不抛错，按不命中处理走默认出线；设计期语法错误在保存草稿/发布时即被 4222 拒绝。
+- MVC 设计页的 `playground`/试算未加表单值 JSON 输入（Vue 设计页已加，MVC 原本就没有试算面板）。
+## 第 30 轮：下游 Assets 回灌（接收待办 / 查询增强 / Cube 6.17）
+
+日期：2026-12-31。下游固定资产与低值易耗品系统（Assets）早前在本地实现了审批办理页的通用查询栏、列表富化、待办接收与办理状态，并打了 Cube 6.17 兼容补丁。上游第 24–28 轮已经实现了查询栏、分页、当前办理人、KPI 计数、时限与子表等；本轮只把**上游仍然缺少且与业务无关**的部分回灌，不照搬 Assets 的临时控制器与业务页面。
+
+### 引擎（NewLife.Cube.Approval）
+
+1. `ApprovalQuery` 新增 `HandlerId` / `Handler`（姓名关键字）与 `HasHandlerFilter`、`ResolveHandlerIds()`、`MatchHandlerInstanceIds()`：指定办理人匹配**任意历史任务**（含待办 / 已办 / 转办）的办理人，不要求任务仍待处理，与「当前办理人」`AssigneeId` / `Assignee` 区分。`MatchInstanceIds()` 现在合并实例级条件与指定办理人条件；无指定办理人时返回与原逻辑一致。
+2. 新增 `ApprovalInstance.Receive(taskId, operatorUserId, requestId, clientIp)`：只给本人（或有效委托范围内）的待处理审批任务追加一条 `Action=receive`、`ActionName=接收` 的 `ApprovalHistory`，不改变任务状态、不推进流程、不增加实例版本；同一任务重复接收（即使换请求号）不重复写历史。非办理人 4031、缺请求号 4001、任务已处理 4092。动作码集中在 `ApprovalHistory.ReceiveAction`。
+
+### Web 接口（NewLife.Cube.Approval.Web）
+
+3. `RuntimeModels`：`RuntimeQueryInput` 增加 `HandlerId` / `Handler`（映射到 `ApprovalQuery`）；新增 `ReceiveInput`（taskId / requestId）。
+4. `RuntimeController`：
+   - 新增 `POST /api/Approval/Runtime/Receive`，调用 `ApprovalInstance.Receive` 并返回 `Describe(inst)`。
+   - 新增私有 `QueryInstanceIds(ApprovalQuery)`：把实例条件、指定办理人（任意任务）、当前办理人（待处理审批任务）、逾期（逾期待处理审批任务）解析成实例编号集合；`Search` 与 `Drafts` 复用它，保证「检索」「草稿」与待办 / 已办 / 抄送同一筛选口径。
+   - `Search(field, keyword, query)` 增加可选 `query` 参数；在原有可见性过滤、隐藏字段脱敏之后再按 `QueryInstanceIds` 过滤，再分页。旧的两参数调用不受影响。
+   - `DescribeTask` / `DescribeTasks` / `Describe` 增加 `currentNode`、`currentAssigneeNames`（实例当前待处理审批任务）、`handleStatus`（审批中：未接收 / 办理中；终态：实例状态名）、`isReceived`；任务列表页按页批量查实例与接收历史，避免逐行查询。
+   - `Drafts` 不再单独用 `BuildInstanceExpression` + `ResolveAssigneeIds`，改用 `QueryInstanceIds` 统一过滤。
+5. `ApprovalKpiWidgets.cs`：`ManageProvider.User?.ID` → `?.Id`（3 处，Cube 6.17 的 `IUser` 改名）。
+
+### 示例前端（samples/web）
+
+6. `RuntimeDesk.vue`：查询栏加「指定办理人（含历史办理，姓名或登录名）」并放进「检索」页签；任务列表显示发起人 / 发起时间 / 当前节点 / 当前办理人 / 办理状态，未接收待办行提供「接收」按钮（调用 `Runtime/Receive` 后刷新）；`Search` 调用带上已生效的查询条件。
+
+### Cube 6.17 兼容
+
+7. 全部工程 `NewLife.Cube` 6.16.2026.1030 → 6.17.2026.1202，核心包 `NewLife.XCode` 12.3.2026.1024 → 12.4.2026.1201。除下游补丁里的 KPI 用户 Id 外，上游代码还适配了 `Department._.ID` → `Department._.Id`；`HttpRuntimeTests` 的匿名访问断言随 6.17 认证层改为 body 401（原 6.16 为 403）。
+
+### 测试与验证
+
+- 新增 `Approval.Tests/Round30Tests.cs` 4 个用例：`Receive_writes_single_history_and_does_not_advance_flow`、`Handler_filter_matches_history_not_just_current_assignee`、`Runtime_inbox_shows_current_state_and_receive_is_idempotent_over_http`、`Runtime_search_applies_runtime_query_filters_over_http`。
+- `dotnet build Approval.sln`：0 错误；`dotnet test Approval.Tests`：**134/134 通过**（123 存量 + 第 29 轮 7 个 + 本轮 4 个）；`samples/web` 的 `npm run build`（vue-tsc + vite build）通过。
+
+### 边界与未做
+
+- 不照搬下游 `ApprovalQueryController` 的旧接口（`/api/Approval/ApprovalQuery/*`）与 Options / Instances 等临时端点：上游 Round25–26 已有更完整的 `Runtime` 接口与 `ApprovalQuery`。
+- 不迁移下游业务专用的 `RuntimeDesk.vue` 改动：申请中心按钮、业务单据页签、`detailLines` 明细展示及 `metaApplicantName` 等业务字段回退。
+- 「接收」只做标记，不改待办归属、不限制办理动作、不发宿主通知；不引入任务 Receipt 列，因此无表结构变更（接收状态由 `ApprovalHistory.Action=receive` 推导）。
+- 指定办理人按任务表存在性过滤，不是索引优先后仍可能扫描历史任务；如宿主任务量大，可后续在 `ApprovalHistory` / `ApprovalTask` 增加覆盖索引或冗余字段。

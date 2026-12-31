@@ -86,13 +86,28 @@ public static class FormExpression
     /// 求值表达式并返回 JSON 结果。scope 是表达式里能直接引用的对象（表单字段键 + 内置变量）。
     /// 语法错误或运行错误抛 <see cref="ApprovalException"/> 4221。
     /// </summary>
-    public static JsonNode? Eval(String? expr, JsonObject? scope, String? label = null)
+    public static JsonNode? Eval(String? expr, JsonObject? scope, String? label = null, Boolean fillMissing = false)
     {
         var text = (expr ?? "").Trim();
         if (text.Length == 0) return null;
         var name = label.IsNullOrEmpty() ? "表达式" : label;
 
-        String value;
+        // 表达式引用了 scope 里没有的字段时（如旧表单删了字段、流程条件引用新字段），
+        // with(scope) 下会抛 ReferenceError；fillMissing 时把自由标识符预置为 null，
+        // 让表达式按「缺失判空」走，与结构化条件的口径一致（字段缺失 -> 条件不成立 -> 默认出线）。
+        // 表单联动默认不走这条：那里的字段一定在 scope 里，未知名字应当报 4221（第 22 轮约定）。
+        var filled = scope ?? new JsonObject();
+        if (fillMissing)
+        {
+            var cloned = false;
+            foreach (var missing in FreeIdentifiers(text))
+            {
+                if (filled.ContainsKey(missing) || Builtins.Contains(missing) || Functions.Contains(missing)) continue;
+                if (!cloned) { filled = (JsonObject)filled.DeepClone(); cloned = true; }
+                filled[missing] = null;
+            }
+        }
+
         try
         {
             var engine = new Engine(options =>
@@ -104,7 +119,7 @@ public static class FormExpression
             });
             engine.Execute(Prelude);
             engine.Execute("function __run(__json){ var __s = JSON.parse(__json); with (__s) { return (" + text + "); } }");
-            var scopeJson = (scope ?? new JsonObject()).ToJsonString();
+            var scopeJson = filled.ToJsonString();
             var result = engine.Invoke("__run", scopeJson);
             return FromJs(result);
         }
@@ -155,7 +170,14 @@ public static class FormExpression
     /// 静态校验表达式：语法合法、只调用白名单函数、自由标识符都是当前表单字段或内置变量。
     /// 发布/保存结构时调用，不合法抛 4222。
     /// </summary>
-    public static void Check(String? expr, ISet<String>? fieldKeys, String label)
+    /// <param name="expr">表达式文本。</param>
+    /// <param name="fieldKeys">可引用的表单字段键。</param>
+    /// <param name="label">诊断用的表达式名称。</param>
+    /// <param name="allowUnknownFields">
+    /// 为 true 时只校验语法、函数白名单与禁用调用，不再核对自由标识符是否在字段集合里。
+    /// 流程定义（出线条件、办理人表达式）校验时表单字段尚未随图传入，字段存在性由宿主按表单 schema 另查。
+    /// </param>
+    public static void Check(String? expr, ISet<String>? fieldKeys, String label, Boolean allowUnknownFields = false)
     {
         var text = (expr ?? "").Trim();
         if (text.Length == 0) return;
@@ -174,7 +196,7 @@ public static class FormExpression
         }
 
         var errors = new List<String>();
-        Walk(script, allowed, errors);
+        Walk(script, allowed, errors, allowUnknownFields);
         if (errors.Count > 0)
             throw new ApprovalException(4222, $"{label}引用了不可用的名字：{String.Join("、", errors.Distinct())}");
     }
@@ -183,78 +205,129 @@ public static class FormExpression
     public static HashSet<String> References(String? expr, ISet<String>? fieldKeys)
     {
         var keys = new HashSet<String>(StringComparer.Ordinal);
+        if (fieldKeys == null) return keys;
+        foreach (var name in FreeIdentifiers(expr))
+        {
+            if (fieldKeys.Contains(name)) keys.Add(name);
+        }
+
+        return keys;
+    }
+
+    /// <summary>
+    /// 表达式里全部自由标识符（不在函数/内置/关键字里）。流程定义校验时表单字段未随图传入，
+    /// 先用它取出候选，再对照表单 schema 判断哪些名字不存在。
+    /// </summary>
+    public static HashSet<String> FreeIdentifiers(String? expr)
+    {
+        var free = new HashSet<String>(StringComparer.Ordinal);
         var text = (expr ?? "").Trim();
-        if (text.Length == 0 || fieldKeys == null) return keys;
+        if (text.Length == 0) return free;
         try
         {
             var script = new Parser().ParseScript("(" + text + ")");
-            var free = new HashSet<String>(StringComparer.Ordinal);
-            Walk(script, new HashSet<String>(Builtins.Concat(Functions).Concat(Keywords), StringComparer.Ordinal), [], free);
-            foreach (var name in free)
-            {
-                if (fieldKeys.Contains(name)) keys.Add(name);
-            }
+            Walk(script, new HashSet<String>(Builtins.Concat(Functions).Concat(Keywords), StringComparer.Ordinal), [], collected: free);
         }
         catch
         {
             // 语法问题由 Check 报，这里只服务依赖分析
         }
 
-        return keys;
+        return free;
     }
 
-    private static void Walk(Node node, HashSet<String> allowed, List<String> errors, HashSet<String>? collected = null)
+    private static void Walk(Node node, HashSet<String> allowed, List<String> errors, Boolean allowUnknownFields = false, HashSet<String>? collected = null)
     {
         var declared = new HashSet<String>(StringComparer.Ordinal);
-        Visit(node, allowed, errors, collected, declared);
+        Visit(node, allowed, errors, allowUnknownFields, collected, declared);
     }
 
     /// <summary>
     /// 只把真正会被解析成变量的标识符当自由变量：跳过非计算成员访问的属性名、
     /// 对象字面量的键、函数/箭头的参数名与局部声明名。
+    /// 调用位置（CallExpression）无论是否放行未知字段都必须命中白名单：表达式不能自己定义函数名去调，
+    /// 也不能调用 eval / Function 绕开沙箱。
     /// </summary>
-    private static void Visit(Node node, HashSet<String> allowed, List<String> errors, HashSet<String>? collected, HashSet<String> declared)
+    private static void Visit(Node node, HashSet<String> allowed, List<String> errors, Boolean allowUnknownFields, HashSet<String>? collected, HashSet<String> declared)
     {
         switch (node)
         {
+            case CallExpression call:
+                if (call.Callee is Identifier callee && !Keywords.Contains(callee.Name))
+                {
+                    if (!allowed.Contains(callee.Name) || BannedCalls.Contains(callee.Name))
+                        errors.Add(callee.Name);
+                }
+                else
+                {
+                    Visit(call.Callee, allowed, errors, allowUnknownFields, collected, declared);
+                }
+
+                foreach (var argument in call.Arguments)
+                    Visit(argument, allowed, errors, allowUnknownFields, collected, declared);
+                return;
             case MemberExpression member:
-                Visit(member.Object, allowed, errors, collected, declared);
+                if (BannedCalls.Contains(DottedName(member)))
+                    errors.Add(DottedName(member));
+                Visit(member.Object, allowed, errors, allowUnknownFields, collected, declared);
                 if (member.Computed && member.Property is Node computedProperty)
-                    Visit(computedProperty, allowed, errors, collected, declared);
+                    Visit(computedProperty, allowed, errors, allowUnknownFields, collected, declared);
                 return;
             case Property property:
                 if (property.Computed && property.Key is Node keyExpr)
-                    Visit(keyExpr, allowed, errors, collected, declared);
-                Visit(property.Value, allowed, errors, collected, declared);
+                    Visit(keyExpr, allowed, errors, allowUnknownFields, collected, declared);
+                Visit(property.Value, allowed, errors, allowUnknownFields, collected, declared);
                 return;
             case FunctionDeclaration fn:
                 if (fn.Id != null) declared.Add(fn.Id.Name);
                 foreach (var parameter in fn.Params) CollectPattern(parameter, declared);
-                Visit(fn.Body, allowed, errors, collected, declared);
+                Visit(fn.Body, allowed, errors, allowUnknownFields, collected, declared);
                 return;
             case FunctionExpression fnExpr:
                 if (fnExpr.Id != null) declared.Add(fnExpr.Id.Name);
                 foreach (var parameter in fnExpr.Params) CollectPattern(parameter, declared);
-                Visit(fnExpr.Body, allowed, errors, collected, declared);
+                Visit(fnExpr.Body, allowed, errors, allowUnknownFields, collected, declared);
                 return;
             case ArrowFunctionExpression arrow:
                 foreach (var parameter in arrow.Params) CollectPattern(parameter, declared);
-                Visit(arrow.Body, allowed, errors, collected, declared);
+                Visit(arrow.Body, allowed, errors, allowUnknownFields, collected, declared);
                 return;
             case VariableDeclarator declarator:
                 CollectPattern(declarator.Id, declared);
-                if (declarator.Init is Node init) Visit(init, allowed, errors, collected, declared);
+                if (declarator.Init is Node init) Visit(init, allowed, errors, allowUnknownFields, collected, declared);
                 return;
             case Identifier id:
                 if (Keywords.Contains(id.Name) || declared.Contains(id.Name) || allowed.Contains(id.Name)) return;
-                if (collected != null) collected.Add(id.Name);
-                else errors.Add(id.Name);
+                if (collected != null) { collected.Add(id.Name); return; }
+                if (allowUnknownFields) return;
+                errors.Add(id.Name);
                 return;
             default:
                 foreach (var child in node.ChildNodes)
-                    Visit(child, allowed, errors, collected, declared);
+                    Visit(child, allowed, errors, allowUnknownFields, collected, declared);
                 return;
         }
+    }
+
+    /// <summary>无论上下文都不允许出现在表达式里的名字：自带函数构造、动态求值与宿主环境入口。</summary>
+    private static readonly HashSet<String> BannedCalls = new(StringComparer.Ordinal)
+    {
+        "eval", "Function", "require", "import", "process", "globalThis", "window", "document",
+    };
+
+    /// <summary>把 `a.b.c` 链拼成点串，供禁用名单比对。</summary>
+    private static String DottedName(MemberExpression member)
+    {
+        var parts = new List<String>();
+        Node? current = member;
+        while (current is MemberExpression item)
+        {
+            if (!item.Computed && item.Property is Identifier name) parts.Insert(0, name.Name);
+            current = item.Object;
+        }
+
+        if (current is Identifier root) parts.Insert(0, root.Name);
+        return String.Join(".", parts);
     }
 
     private static void CollectPattern(Node? pattern, HashSet<String> declared)

@@ -16,6 +16,13 @@ public sealed class FlowGraph
     public List<FlowEdge> Edges { get; set; } = [];
 
     /// <summary>
+    /// 流程级默认办理时限（分钟）。0 或负数表示不放默认时限，全部按节点自身配置。
+    /// 节点 <see cref="FlowNode.TimeoutMinutes"/> 为 0 时回退到本值；节点为负数时本节点不限时。
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public Int32 DefaultTimeoutMinutes { get; set; }
+
+    /// <summary>
     /// 手动布局坐标（设计器拖拽）：节点键 → {x,y}。不参与校验，运行时完全忽略，
     /// 仅供设计页还原画布位置。为空时序列化省略键，保持旧草稿 diff 干净。
     /// </summary>
@@ -82,8 +89,17 @@ public sealed class FlowGraph
             if (node.Type is "approve" or "cc")
             {
                 var kind = node.Assignee?.Type?.Trim() ?? "";
-                if (kind is not ("user" or "role" or "deptManager" or "subjectCounselor" or "applicant" or "initiator" or "deptMember" or "starterPick" or "formContact" or "roleDept"))
+                if (kind is not ("user" or "role" or "deptManager" or "subjectCounselor" or "applicant" or "initiator" or "deptMember" or "starterPick" or "formContact" or "roleDept" or "expression"))
                     Add("node", node.Key, "节点办理人规则不合法：" + kind);
+                if (kind == "expression" && (node.Assignee?.Expr ?? "").IsNullOrWhiteSpace())
+                    Add("node", node.Key, "表达式办理人必须填写表达式");
+                if (kind != "expression" && !(node.Assignee?.Expr ?? "").IsNullOrWhiteSpace())
+                    Add("node", node.Key, "只有表达式办理人可以配置表达式");
+                if (kind == "expression" && !(node.Assignee?.Expr ?? "").IsNullOrWhiteSpace())
+                {
+                    try { FormExpression.Check(node.Assignee!.Expr, null, "办理人表达式", allowUnknownFields: true); }
+                    catch (ApprovalException ex) { Add("node", node.Key, ex.Message); }
+                }
                 if (kind == "user" && (node.Assignee?.UserIds.Count(id => id > 0) ?? 0) == 0)
                     Add("node", node.Key, "指定成员必须选择至少一名用户");
                 if (kind == "role" && (node.Assignee?.RoleIds.Count(id => id > 0) ?? 0) == 0)
@@ -96,6 +112,12 @@ public sealed class FlowGraph
                     Add("node", node.Key, "角色与部门交集必须选择角色");
                 if (kind == "roleDept" && (node.Assignee?.Departments().Count ?? 0) == 0)
                     Add("node", node.Key, "角色与部门交集必须选择部门");
+                if (node.Type == "approve" && node.TimeoutMinutes != 0 && node.TimeoutMinutes < 0 && node.TimeoutMinutes != -1)
+                    Add("node", node.Key, "办理时限不合法：只能为正数分钟或 -1（不限时）");
+            }
+            else if (node.TimeoutMinutes != 0)
+            {
+                Add("node", node.Key, "只有审批节点可以配置办理时限");
             }
 
             var fieldKeys = new HashSet<String>(StringComparer.Ordinal);
@@ -175,6 +197,47 @@ public sealed class FlowGraph
         return errors;
     }
 
+    /// <summary>
+    /// 核对表达式条件与表达式办理人引用的表单字段是否存在。流程定义校验时不带表单 schema，
+    /// 所以字段存在性放在这里由宿主（发布前、设计页校验）拿已发布表单的 key 集合核对。
+    /// 返回 (scope, key, message) 清单：表达式条件落到 edge，表达式办理人落到 node。
+    /// </summary>
+    /// <param name="schema">表单结构 JSON；为空时不核对。</param>
+    public List<(String Scope, String Key, String Message)> CheckExpressionFields(String? schema)
+    {
+        var errors = new List<(String, String, String)>();
+        if (schema.IsNullOrEmpty()) return errors;
+        var known = FormSchema.Keys(schema);
+
+        foreach (var edge in Edges.Where(e => e.Condition != null))
+        {
+            var exprs = new List<String>();
+            CollectExpressions(edge.Condition!, exprs);
+            foreach (var expr in exprs)
+            {
+                foreach (var name in FormExpression.FreeIdentifiers(expr).Where(f => !known.Contains(f)))
+                    errors.Add(("edge", edge.Key, "条件表达式引用的字段不存在：" + name));
+            }
+        }
+
+        foreach (var node in Nodes.Where(e => e.Type is "approve" or "cc" && e.Assignee?.Type == "expression"))
+        {
+            var expr = node.Assignee?.Expr;
+            if ((expr ?? "").IsNullOrWhiteSpace()) continue;
+            foreach (var name in FormExpression.FreeIdentifiers(expr).Where(f => !known.Contains(f)))
+                errors.Add(("node", node.Key, "办理人表达式引用的字段不存在：" + name));
+        }
+
+        return errors;
+    }
+
+    /// <summary>递归收集条件树里的表达式文本（组合条件的子项也算）。</summary>
+    private static void CollectExpressions(FlowCondition condition, List<String> exprs)
+    {
+        if (!(condition.Expr ?? "").IsNullOrWhiteSpace()) exprs.Add(condition.Expr!);
+        foreach (var item in condition.Items ?? []) CollectExpressions(item, exprs);
+    }
+
     /// <summary>校验并返回节点键集合（校验通过时为全量节点键）。</summary>
     public Boolean TryValidate(out List<(String Scope, String Key, String Message)> errors)
     {
@@ -198,8 +261,18 @@ public sealed class FlowGraph
             if (node.Type is "approve" or "cc")
             {
                 var kind = node.Assignee?.Type?.Trim() ?? "";
-                if (kind is not ("user" or "role" or "deptManager" or "subjectCounselor" or "applicant" or "initiator" or "deptMember" or "starterPick" or "formContact" or "roleDept"))
+                if (kind is not ("user" or "role" or "deptManager" or "subjectCounselor" or "applicant" or "initiator" or "deptMember" or "starterPick" or "formContact" or "roleDept" or "expression"))
                     throw new ApprovalException(4222, "节点办理人规则不合法：" + node.Key);
+                if (kind == "expression")
+                {
+                    if ((node.Assignee?.Expr ?? "").IsNullOrWhiteSpace())
+                        throw new ApprovalException(4222, "表达式办理人必须填写表达式：" + node.Key);
+                    FormExpression.Check(node.Assignee!.Expr, null, "办理人表达式", allowUnknownFields: true);
+                }
+                else if (!(node.Assignee?.Expr ?? "").IsNullOrWhiteSpace())
+                {
+                    throw new ApprovalException(4222, "只有表达式办理人可以配置表达式：" + node.Key);
+                }
                 if (kind == "deptMember" && (node.Assignee?.Departments().Count ?? 0) == 0)
                     throw new ApprovalException(4222, "指定部门成员必须选择部门：" + node.Key);
                 if (kind == "formContact" && node.Assignee?.Field.IsNullOrEmpty() != false)
@@ -209,6 +282,12 @@ public sealed class FlowGraph
                 if (kind == "roleDept" && (node.Assignee?.Departments().Count ?? 0) == 0)
                     throw new ApprovalException(4222, "角色与部门交集必须选择部门：" + node.Key);
                 if (node.Type == "approve") node.ApproveMode = ParseMode(node.Mode);
+                if (node.TimeoutMinutes < 0 && node.TimeoutMinutes != -1)
+                    throw new ApprovalException(4222, "办理时限不合法：" + node.Key);
+            }
+            else if (node.TimeoutMinutes != 0)
+            {
+                throw new ApprovalException(4222, "只有审批节点可以配置办理时限：" + node.Key);
             }
 
             var fieldKeys = new HashSet<String>(StringComparer.Ordinal);
@@ -289,6 +368,17 @@ public sealed class FlowGraph
     private static void CheckCondition(FlowCondition condition, String edgeKey, Int32 depth = 0)
     {
         if (depth > 5) throw new ApprovalException(4222, "条件嵌套过深：" + edgeKey);
+
+        // 第 29 轮：表达式条件与结构化条件二选一。表达式叶子不能再写 field/var/op/logic/items
+        if (!(condition.Expr ?? "").IsNullOrWhiteSpace())
+        {
+            if (!condition.Field.IsNullOrEmpty() || !condition.Var.IsNullOrEmpty() || !condition.Op.IsNullOrEmpty()
+                || condition.Value != null || !condition.Logic.IsNullOrEmpty() || condition.Items is { Count: > 0 })
+                throw new ApprovalException(4222, "表达式条件不能与结构化条件混用：" + edgeKey);
+            FormExpression.Check(condition.Expr, null, "出线条件表达式", allowUnknownFields: true);
+            condition.Expr = condition.Expr!.Trim();
+            return;
+        }
 
         var logic = (condition.Logic ?? "").Trim().ToLowerInvariant();
         if (logic.Length > 0)
@@ -437,6 +527,26 @@ public sealed class FlowGraph
 
     private static Boolean ConditionMatch(FlowCondition condition, String? formJson, Int32 applicantUserId, Int32 applicantDepartmentId)
     {
+        // 第 29 轮：表达式条件在 Jint 沙箱里求值，作用域与表单联动一致（表单字段 + applicant / initiator / instance）
+        if (!(condition.Expr ?? "").IsNullOrWhiteSpace())
+        {
+            try
+            {
+                var data = JsonNode.Parse(formJson.IsNullOrEmpty() ? "{}" : formJson!) as JsonObject ?? new JsonObject();
+                var scope = FormRuntime.BuildScope(data, new FormContext
+                {
+                    ApplicantId = applicantUserId,
+                    ApplicantDepartmentId = applicantDepartmentId,
+                });
+                return FormRuntime.Truthy(FormExpression.Eval(condition.Expr, scope, "出线条件表达式", fillMissing: true));
+            }
+            catch
+            {
+                // 表达式求值失败不把单据卡死：按不命中处理，由默认出线兜底
+                return false;
+            }
+        }
+
         if (!condition.Logic.IsNullOrEmpty())
         {
             // 空 items 的 and 在 All() 下会恒为 true，等于无条件命中，必须按假处理
@@ -567,6 +677,13 @@ public sealed class FlowNode
 
     /// <summary>本节点上的字段权限。未列出的字段按可编辑。</summary>
     public List<FlowFieldRule> Fields { get; set; } = [];
+
+    /// <summary>
+    /// 办理时限（分钟）。0 表示沿用流程级默认时限；负数表示本节点不限时。
+    /// 只在审批节点上有意义，超时后按「仅提醒」处理（标记逾期 + 写历史 + 通知办理人），不改审批结果。
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public Int32 TimeoutMinutes { get; set; }
 }
 
 /// <summary>节点上的字段权限。</summary>
@@ -604,6 +721,13 @@ public sealed class FlowAssignee
 
     /// <summary>表单内联系人读取的字段名。值是用户编号或编号数组。该生辅导员不走这个字段，仍读实例上的辅导员。</summary>
     public String? Field { get; set; }
+
+    /// <summary>
+    /// 表达式办理人（第 29 轮）。<see cref="Type"/> 为 <c>expression</c> 时生效：
+    /// 表达式返回用户编号（单个、数组、逗号分隔字符串均可），运行期按编号取启用用户。
+    /// 只能读表单字段、applicant / initiator，沙箱里不查库（不能写 ROLE()/DEPT() 之类函数）。
+    /// </summary>
+    public String? Expr { get; set; }
 
     /// <summary>这条规则点名的部门。</summary>
     public List<Int32> Departments()
@@ -660,6 +784,12 @@ public sealed class FlowCondition
 
     /// <summary>组合条件的子项。</summary>
     public List<FlowCondition>? Items { get; set; }
+
+    /// <summary>
+    /// 表达式条件（第 29 轮）。与结构化条件（field/var/op/value/logic）二选一；
+    /// 表达式为真即命中。由引用表单字段与内置对象在 Jint 沙箱里求值，不查库、不做 IO。
+    /// </summary>
+    public String? Expr { get; set; }
 }
 
 /// <summary>表单结构校验：字段键唯一、类型合法、选项与默认值自洽。</summary>
@@ -669,8 +799,11 @@ public sealed class FlowCondition
 /// </remarks>
 public static class FormSchema
 {
-    /// <summary>支持的字段类型（规范形态，大小写敏感）。</summary>
-    public static readonly String[] Types = ["text", "textarea", "number", "amount", "date", "select", "multiSelect", "user", "department", "switch"];
+    /// <summary>支持的字段类型（规范形态，大小写敏感）。table 是子表（明细行），第 28 轮加入。</summary>
+    public static readonly String[] Types = ["text", "textarea", "number", "amount", "date", "select", "multiSelect", "user", "department", "switch", "table"];
+
+    /// <summary>子表列可用的字段类型：9 类标量字段，不允许再嵌套 table。</summary>
+    public static readonly String[] ColumnTypes = ["text", "textarea", "number", "amount", "date", "select", "multiSelect", "user", "department", "switch"];
 
     /// <summary>
     /// 把外部传入的类型规范成 <see cref="Types"/> 里的写法。multiSelect 是驼峰，
@@ -781,6 +914,38 @@ public static class FormSchema
             if (item.Options.Count == 0) throw new ApprovalException(4222, "下拉字段必须有选项：" + key);
         }
 
+        // 第 28 轮：子表列（明细行）。列只允许 9 类标量字段，不允许嵌套 table。
+        if (type == "table")
+        {
+            if (field.TryGetProperty("columns", out var columns) && columns.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var column in columns.EnumerateArray())
+                {
+                    var columnKey = Text(column, "key");
+                    if (columnKey.IsNullOrEmpty()) throw new ApprovalException(4222, "子表列缺少 key：" + key);
+                    var columnType = NormalizeType(Text(column, "type"));
+                    if (columnType == null || !ColumnTypes.Contains(columnType))
+                        throw new ApprovalException(4222, $"子表列类型不支持（不支持嵌套子表）：{key}.{columnKey}");
+                    item.Columns.Add(ReadColumn(column, columnKey!, columnType));
+                }
+
+                var columnKeys = new HashSet<String>(StringComparer.Ordinal);
+                foreach (var column in item.Columns)
+                {
+                    if (!columnKeys.Add(column.Key)) throw new ApprovalException(4222, $"子表列 key 重复：{key}.{column.Key}");
+                }
+                if (item.Columns.Count == 0) throw new ApprovalException(4222, "子表至少需要一列：" + key);
+            }
+            else
+            {
+                throw new ApprovalException(4222, "子表字段缺少 columns：" + key);
+            }
+        }
+        else if (field.TryGetProperty("columns", out var stray) && stray.ValueKind == JsonValueKind.Array && stray.GetArrayLength() > 0)
+        {
+            throw new ApprovalException(4222, "只有子表字段可以声明 columns：" + key);
+        }
+
         if (field.TryGetProperty("default", out var fallback) && fallback.ValueKind != JsonValueKind.Null)
         {
             item.Default = fallback.GetRawText();
@@ -797,6 +962,7 @@ public static class FormSchema
         }
 
         // 第 22 轮：计算字段与联动表达式（纯表达式，不含 IO）。
+        // 第 28 轮：子表只支持外层显隐/条件必填，不支持计算（列不参与表达式作用域）。
         item.Compute = Text(field, "compute");
         item.ComputeType = Text(field, "computeType");
         item.Visible = Text(field, "visible");
@@ -816,6 +982,60 @@ public static class FormSchema
             throw new ApprovalException(4222, "没有计算表达式却声明了结果类型：" + key);
         }
 
+        if (type == "table" && !item.ComputeType.IsNullOrEmpty())
+            throw new ApprovalException(4222, "子表字段不支持计算表达式：" + key);
+
+        return item;
+    }
+
+    /// <summary>读取子表的一列。列只支持标量类型：必填、选项、长度与范围与顶层字段同口径校验。</summary>
+    private static FormField ReadColumn(JsonElement column, String key, String type)
+    {
+        var label = Text(column, "label");
+        var item = new FormField
+        {
+            Key = key,
+            Label = label.IsNullOrEmpty() ? key : label!,
+            Type = type,
+            Required = Flag(column, "required"),
+            Placeholder = Text(column, "placeholder"),
+            Hint = Text(column, "hint"),
+            MaxLength = (Int32)(Number(column, "maxLength") ?? 0),
+            Min = Number(column, "min"),
+            Max = Number(column, "max"),
+            Options = [],
+        };
+        if (item.MaxLength < 0) throw new ApprovalException(4222, "子表列最大长度不能为负数：" + key);
+        if (item.Min != null && item.Max != null && item.Min > item.Max)
+            throw new ApprovalException(4222, "子表列最小值大于最大值：" + key);
+
+        if (column.TryGetProperty("options", out var options) && options.ValueKind == JsonValueKind.Array)
+        {
+            var values = new HashSet<String>(StringComparer.Ordinal);
+            foreach (var option in options.EnumerateArray())
+            {
+                var value = option.ValueKind == JsonValueKind.Object ? Text(option, "value") : option.ToString();
+                if (value.IsNullOrEmpty()) continue;
+                if (!values.Add(value!)) throw new ApprovalException(4222, $"子表列选项值重复：{key}={value}");
+                var text = option.ValueKind == JsonValueKind.Object ? Text(option, "label") : null;
+                item.Options.Add(new FieldOption { Label = text.IsNullOrEmpty() ? value! : text!, Value = value! });
+            }
+        }
+        if (type is "select" or "multiSelect" && item.Options.Count == 0)
+            throw new ApprovalException(4222, "子表下拉列必须有选项：" + key);
+
+        if (column.TryGetProperty("default", out var fallback) && fallback.ValueKind != JsonValueKind.Null)
+        {
+            item.Default = fallback.GetRawText();
+            try
+            {
+                ValidateValue(key, type, fallback, item);
+            }
+            catch (ApprovalException ex)
+            {
+                throw new ApprovalException(4222, "子表列默认值不合法：" + ex.Message);
+            }
+        }
         return item;
     }
 
@@ -912,6 +1132,58 @@ public static class FormSchema
     /// <summary>单个值的类型校验。数字允许数字字符串（历史数据把天数存成 "3"）。</summary>
     private static void ValidateValue(String key, String type, JsonElement value, FormField field)
     {
+        if (type == "table")
+        {
+            if (value.ValueKind != JsonValueKind.Array)
+                throw new ApprovalException(4221, "子表必须是数组：" + key);
+            if (value.GetArrayLength() > 200)
+                throw new ApprovalException(4221, $"{field.Label}最多 200 行");
+            var row = 0;
+            foreach (var line in value.EnumerateArray())
+            {
+                row++;
+                if (line.ValueKind != JsonValueKind.Object)
+                    throw new ApprovalException(4221, $"{field.Label}第{row}行必须是对象");
+                foreach (var column in field.Columns)
+                {
+                    if (!line.TryGetProperty(column.Key, out var cell) || cell.ValueKind == JsonValueKind.Null)
+                    {
+                        if (column.Required)
+                            throw new ApprovalException(4221, $"{field.Label}第{row}行「{column.Label}」必填");
+                        continue;
+                    }
+                    if (cell.ValueKind == JsonValueKind.String && cell.GetString().IsNullOrEmpty())
+                    {
+                        if (column.Required)
+                            throw new ApprovalException(4221, $"{field.Label}第{row}行「{column.Label}」必填");
+                        continue;
+                    }
+                    if (cell.ValueKind == JsonValueKind.Array && cell.GetArrayLength() == 0)
+                    {
+                        if (column.Required)
+                            throw new ApprovalException(4221, $"{field.Label}第{row}行「{column.Label}」必填");
+                        continue;
+                    }
+                    // 列内类型错误按「子表 行号 列名」定位，不直接暴露列键
+                    try
+                    {
+                        ValidateValue(column.Key, column.Type, cell, column);
+                    }
+                    catch (ApprovalException ex)
+                    {
+                        throw new ApprovalException(4221, $"{field.Label}第{row}行：{ex.Message}");
+                    }
+                }
+                // 未知列拒绝：结构里未声明的键不能混进子表
+                foreach (var property in line.EnumerateObject())
+                {
+                    if (!field.Columns.Any(column => column.Key == property.Name))
+                        throw new ApprovalException(4221, $"{field.Label}第{row}行包含未知列：{property.Name}");
+                }
+            }
+            return;
+        }
+
         switch (type)
         {
             case "number":
@@ -1116,6 +1388,9 @@ public sealed class FormField
 
     /// <summary>条件必填表达式。字段标了 required 时才参与判断，为 false 时本规则不拦。</summary>
     public String? RequiredWhen { get; set; }
+
+    /// <summary>子表列（仅 type=table 使用）。列只支持标量类型，不支持嵌套子表，不参与计算表达式。</summary>
+    public List<FormField> Columns { get; set; } = [];
 }
 
 /// <summary>下拉选项。</summary>
