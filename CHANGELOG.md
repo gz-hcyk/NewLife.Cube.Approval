@@ -77,6 +77,24 @@
 
 首个可用版本：表单/流程发布、发起与代发起、或签/会签/依次审批、转办、撤回、重提、排他网关、成对并行、抄送已阅、加签、监控、字段权限、分类、10 类办理人规则中的 9 类（`initiator` 于 1.2.0 加入）、业务宿主事件 `ApprovalHost.InstanceChanged`。引擎拆为 `NewLife.Cube.Approval` 与 `NewLife.Cube.Approval.Web` 两个包。
 
+## 未发布（第 29 轮，2026-12-31）
+
+### 新增
+
+- **出线条件表达式**：排他网关出线条件新增 `condition.expr`，与结构化条件（`field/op/value/logic`）二选一；表达式在 Jint 沙箱里求值，可引用表单字段与 `applicant` / `initiator` / `instance`，支持 `IF`、`AND`、`OR`、`INCLUDES`、`DAYS`、`SUM` 等白名单函数。字段缺失或运行期求值失败按不命中处理，走默认出线。
+- **动态办理人表达式**：办理人规则新增 `expression` 类型，`assignee.expr` 返回用户编号（单个、数组或逗号分隔编号串），纯表达式不查库；未解析出用户时发起/推进报 4223。
+- **校验增强**：`FormExpression.Check` 增加 `allowUnknownFields`（流程定义不随图带表单 schema），新增 `FreeIdentifiers` 供宿主按表单核对；`FlowGraph.CheckExpressionFields(schema)` 供发布前与设计页共用，`ValidateDesign` 对表达式条件/表达式办理人引用不存在的字段给出 `edge`/`node` 定位错误；`Publish` 对引用不存在字段的表达式直接 4222 拒绝；`PreviewAssignees` 支持按模拟表单值试算表达式办理人。
+- **设计器**：Vue 流程设计页连线条件新增「表达式」写法、节点办理人新增「表达式办理人」、试算弹窗新增「表单值」JSON 输入；MVC bpmn-js 属性面板同步支持（`approval:condition` 写 `{expr}`、`approval:assignee` 带 `expr`）。
+
+### 改进
+
+- `FormExpression.Eval` 新增可选参数 `fillMissing`（默认 false，第 22 轮「未知名字报 4221」约定不变）；出线条件与办理人表达式传 true，把缺失字段预置为 null，避免旧表单删字段后流程条件抛 ReferenceError 卡住单据。
+- 表达式校验堵住绕过白名单的路径：调用位置（`CallExpression`）必须命中白名单，`eval`/`Function`/`process`/`globalThis` 等名字无论上下文一律禁用。
+
+### 升级注意
+
+- 无表结构变更、无新增依赖。流程定义 JSON 新增可选键 `condition.expr` 与 `assignee.expr`，旧定义不受影响。
+
 ## 未发布（第 28 轮，2026-12-31）
 
 ### 新增

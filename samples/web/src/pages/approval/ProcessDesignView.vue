@@ -100,6 +100,10 @@
             <t-form-item v-if="selected.assignee.type === 'formContact' || selected.assignee.type === 'subjectCounselor'" label="表单字段">
               <t-select v-model="selected.assignee.field" :options="fieldOptions" placeholder="联系人字段" />
             </t-form-item>
+            <t-form-item v-if="selected.assignee.type === 'expression'" label="办理人表达式">
+              <t-textarea v-model="selected.assignee.expr" autosize placeholder="表达式返回用户编号，例如 approverId 或 [approverId, deputyId]" />
+              <div class="hint">纯表达式，不能查库；数字、编号数组或逗号分隔编号串都认。</div>
+            </t-form-item>
           </template>
           <t-form-item v-if="selected.type === 'approve'" label="办理时限">
             <t-input v-model="selected.timeoutMinutes" placeholder="分钟；0 沿用流程默认，-1 不限时" />
@@ -134,9 +138,16 @@
                   <t-radio value="single">单条件</t-radio>
                   <t-radio value="and">全部满足（且）</t-radio>
                   <t-radio value="or">任一满足（或）</t-radio>
+                  <t-radio value="expr">表达式</t-radio>
                 </t-radio-group>
               </t-form-item>
-              <template v-if="selectedEdge.logic === 'single'">
+              <template v-if="selectedEdge.logic === 'expr'">
+                <t-form-item label="表达式">
+                  <t-textarea v-model="selectedEdge.expr" autosize placeholder="例如 days >= 3 && leaveType == 'personal'" />
+                  <div class="hint">可引用表单字段与 applicant / initiator / instance；支持 IF、AND、OR、INCLUDES、DAYS、SUM 等函数。</div>
+                </t-form-item>
+              </template>
+              <template v-else-if="selectedEdge.logic === 'single'">
                 <t-form-item label="表单字段">
                   <t-select v-model="selectedEdge.field" :options="fieldOptions" placeholder="选择流程表单字段" />
                 </t-form-item>
@@ -183,6 +194,10 @@
         </t-form-item>
         <t-form-item label="联系人编号">
           <t-input v-model="previewContact" placeholder="表单内联系人字段值（用户编号），可留空" />
+        </t-form-item>
+        <t-form-item label="表单值">
+          <t-textarea v-model="previewFormJson" autosize placeholder='表达式办理人/条件用到的字段，例如 {"approverId": 2, "days": 5}' />
+          <div class="hint">可留空；用于试算表达式办理人与表达式条件里的字段值。</div>
         </t-form-item>
         <div class="actions">
           <t-button theme="primary" :loading="previewing" :disabled="!previewApplicant" @click="runPreview">试算</t-button>
@@ -258,25 +273,30 @@ interface ProcessRow { id: number; code: string; name: string; publishedVersion?
 interface Named { id: number; name: string }
 interface FormField { key: string; label: string }
 interface FieldRule { key: string; access: string }
-interface AssigneeRow { type: string; userIds: number[]; roleIds: number[]; level: string; departmentId?: number; field: string }
+interface AssigneeRow { type: string; userIds: number[]; roleIds: number[]; level: string; departmentId?: number; field: string; expr?: string }
 interface NodeRow { key: string; type: string; name: string; mode: string; assignee: AssigneeRow; fields: FieldRule[]; timeoutMinutes: string }
 /** 组合条件的一个子项。设计页只做单层 and/or，嵌套由服务端允许但界面不暴露，避免图例过长。 */
 interface ConditionItem { field: string; op: string; value: string }
 interface EdgeRow {
   key: string; from: string; to: string; sort: number; isDefault: boolean; priority: string;
-  /** single：单条件；and/or：多子条件。 */
+  /** single：单条件；and/or：多子条件；expr：表达式。 */
   logic: string;
   field: string; op: string; value: string;
   items: ConditionItem[];
+  /** 表达式条件文本（logic === 'expr' 时生效），与结构化条件二选一。 */
+  expr: string;
 }
+interface NodeRow { key: string; type: string; name: string; mode: string; assignee: AssigneeRow; fields: FieldRule[]; timeoutMinutes: string }
+/** 组合条件的一个子项。设计页只做单层 and/or，嵌套由服务端允许但界面不暴露，避免图例过长。 */
+interface ConditionItem { field: string; op: string; value: string }
 interface CategoryGroup { name: string; processes?: { code: string }[] }
 interface RawNode {
   key: string; type: string; name: string; mode?: string; timeoutMinutes?: number;
-  assignee?: { type?: string; userIds?: number[]; roleIds?: number[]; level?: number; departmentId?: number; field?: string };
+  assignee?: { type?: string; userIds?: number[]; roleIds?: number[]; level?: number; departmentId?: number; field?: string; expr?: string };
   fields?: { key: string; access: string }[];
 }
 interface RawCondition {
-  logic?: string; field?: string; var?: string; op?: string; value?: unknown; items?: RawCondition[];
+  logic?: string; field?: string; var?: string; op?: string; value?: unknown; items?: RawCondition[]; expr?: string;
 }
 interface RawEdge {
   key?: string; from: string; to: string; sort?: number; default?: boolean; priority?: number;
@@ -327,6 +347,8 @@ const previewOpen = ref(false);
 const previewApplicant = ref<number | undefined>();
 const previewCounselor = ref('');
 const previewContact = ref('');
+/** 试算时的模拟表单值（JSON），供表达式办理人/条件取字段值；留空按无表单值。 */
+const previewFormJson = ref('');
 const previewing = ref(false);
 const previewRows = ref<PreviewRow[]>([]);
 const chartRef = ref<InstanceType<typeof FlowChart> | null>(null);
@@ -361,6 +383,7 @@ const assigneeOptions = [
   { label: '发起人自选', value: 'starterPick' },
   { label: '表单内联系人', value: 'formContact' },
   { label: '角色与部门交集', value: 'roleDept' },
+  { label: '表达式办理人', value: 'expression' },
 ];
 const accessOptions = [
   { label: '可编辑', value: 'editable' },
@@ -402,7 +425,7 @@ function nodeName(key: string) {
   return nodes.value.find((node) => node.key === key)?.name || key;
 }
 function blankAssignee(): AssigneeRow {
-  return { type: 'applicant', userIds: [], roleIds: [], level: '1', departmentId: undefined, field: '' };
+  return { type: 'applicant', userIds: [], roleIds: [], level: '1', departmentId: undefined, field: '', expr: '' };
 }
 function withFields(existing?: { key: string; access: string }[]): FieldRule[] {
   return formFields.value.map((field) => ({
@@ -436,6 +459,7 @@ function blankEdge(from: string, to: string, extra: Partial<EdgeRow> = {}): Edge
     op: 'eq',
     value: '',
     items: [],
+    expr: '',
     ...extra,
   };
 }
@@ -445,6 +469,7 @@ function onLogicChange(value: unknown) {
   if (!edge) return;
   const logic = String(value || 'single');
   edge.logic = logic;
+  if (logic === 'expr') return;
   if (logic !== 'single' && !edge.items.length) {
     edge.items.push({ field: edge.field || '', op: edge.op || 'eq', value: edge.value || '' });
     edge.items.push({ field: '', op: 'eq', value: '' });
@@ -495,6 +520,7 @@ function loadGraph(definition: string) {
       level: String(node.assignee?.level || 1),
       departmentId: node.assignee?.departmentId || undefined,
       field: node.assignee?.field || '',
+      expr: node.assignee?.expr || '',
     },
     fields: withFields(node.fields),
   }));
@@ -502,6 +528,7 @@ function loadGraph(definition: string) {
     const condition = edge.condition;
     const logic = (condition?.logic || '').toLowerCase();
     const combined = logic === 'and' || logic === 'or';
+    const isExpr = !!(condition?.expr && String(condition.expr).trim());
     return {
       key: edge.key || `e${index + 1}`,
       from: edge.from,
@@ -509,17 +536,18 @@ function loadGraph(definition: string) {
       sort: edge.sort || index + 1,
       isDefault: !!edge.default,
       priority: String(edge.priority || 0),
-      logic: combined ? logic : 'single',
-      field: condition?.field || '',
+      logic: isExpr ? 'expr' : combined ? logic : 'single',
+      field: isExpr || combined ? '' : condition?.field || '',
       op: normalizeOp(condition?.op),
-      value: combined ? '' : storedValue(condition?.value),
-      items: combined
+      value: isExpr || combined ? '' : storedValue(condition?.value),
+      items: !isExpr && combined
         ? (condition?.items || []).map((item) => ({
             field: item.field || '',
             op: normalizeOp(item.op),
             value: storedValue(item.value),
           }))
         : [],
+      expr: isExpr ? String(condition!.expr) : '',
     };
   });
   nodeLayout.value = parsed.layout && typeof parsed.layout === 'object' ? { ...parsed.layout } : {};
@@ -711,8 +739,12 @@ function conditionValue(op: string, text: string) {
   return !Number.isNaN(number) && String(number) === trimmed ? number : trimmed;
 }
 
-/** 单条件与组合条件统一出口。组合里丢掉没选字段的空子项。 */
+/** 单条件、组合条件与表达式条件统一出口。组合里丢掉没选字段的空子项。 */
 function conditionPayload(edge: EdgeRow): Record<string, unknown> | undefined {
+  if (edge.logic === 'expr') {
+    const text = (edge.expr || '').trim();
+    return text ? { expr: text } : undefined;
+  }
   if (edge.logic === 'and' || edge.logic === 'or') {
     const items = edge.items
       .filter((item) => item.field)
@@ -738,6 +770,7 @@ function payload() {
         level: Number(node.assignee.level || 1),
         departmentId: node.assignee.departmentId || 0,
         field: node.assignee.field || undefined,
+        expr: node.assignee.type === 'expression' ? (node.assignee.expr || undefined) : undefined,
       } : undefined,
       fields: node.fields.filter((field) => field.key),
       timeoutMinutes: node.type === 'approve' ? Number(node.timeoutMinutes || 0) : 0,
@@ -896,7 +929,19 @@ async function runPreview() {
   previewRows.value = [];
   try {
     // 模拟表单值：辅导员 + 表单内联系人（formContact 字段名从节点规则里猜，通常是 field 配置）
-    const formData: Record<string, number> = {};
+    const formData: Record<string, unknown> = {};
+    // 表达式办理人/条件用到的字段值：先并入手动填的 JSON 表单值，再由下面两个数字输入覆盖
+    const raw = previewFormJson.value.trim();
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          Object.entries(parsed).forEach(([key, value]) => { formData[key] = value; });
+        }
+      } catch {
+        MessagePlugin.warning('表单值不是合法 JSON，本次试算忽略该值');
+      }
+    }
     const counselor = Number(previewCounselor.value.trim());
     if (counselor > 0) formData.counselorUserId = counselor;
     const contact = Number(previewContact.value.trim());

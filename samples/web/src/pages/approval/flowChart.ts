@@ -107,6 +107,15 @@ export interface ConditionNode {
   op?: string;
   value?: unknown;
   items?: ConditionNode[];
+  /** 表达式条件（第 29 轮）。与结构化条件二选一。 */
+  expr?: string;
+}
+
+/** 表达式条件的图例：过长时截断，避免连线标签挤爆画布。 */
+function exprCaption(expr: string) {
+  const text = (expr || '').trim().replace(/\s+/g, ' ');
+  if (!text) return '';
+  return text.length > 24 ? `${text.slice(0, 23)}…` : text;
 }
 
 /** 单个叶子的文本：`字段 比较符 值`。 */
@@ -119,9 +128,10 @@ function leafCaption(condition: ConditionNode) {
   return `${field} ${OP_SYMBOL[op] || op} ${value}`.trim();
 }
 
-/** 递归渲染条件：组合节点写成 `(A 且 B)` / `(A 或 B)`。 */
+/** 递归渲染条件：组合节点写成 `(A 且 B)` / `(A 或 B)`；表达式条件原样截断显示。 */
 export function conditionCaption(condition?: ConditionNode | null): string {
   if (!condition) return '';
+  if (condition.expr && String(condition.expr).trim()) return exprCaption(String(condition.expr));
   const logic = (condition.logic || '').trim().toLowerCase();
   if (logic === 'and' || logic === 'or') {
     const parts = (condition.items || []).map((item) => conditionCaption(item)).filter(Boolean);
@@ -139,6 +149,7 @@ type EdgeLike = {
   op?: string;
   value?: string;
   logic?: string;
+  expr?: string;
   items?: { field?: string; op?: string; value?: string }[];
   condition?: ConditionNode;
 };
@@ -151,6 +162,7 @@ export function edgeCaption(edge: EdgeLike) {
   if (edge.isDefault || edge.default) return '默认';
   if (edge.condition) return conditionCaption(edge.condition);
   const logic = (edge.logic || '').trim().toLowerCase();
+  if (logic === 'expr') return exprCaption(edge.expr || '');
   if (logic === 'and' || logic === 'or') {
     const parts = (edge.items || [])
       .map((item) => leafCaption({ field: item.field, op: item.op, value: item.value }))

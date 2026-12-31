@@ -1045,11 +1045,84 @@ public partial class ApprovalInstance
                 var counselor = inst.CounselorUserId > 0 ? User.FindByID(inst.CounselorUserId) : null;
                 if (counselor != null && counselor.Enable) found.Add(counselor);
                 break;
+            case "expression":
+                // 第 29 轮：动态办理人表达式，返回用户编号（单个 / 数组 / 逗号分隔字符串），沙箱里不查库
+                AddEnabled(found, ResolveExpressionAssignees(inst, rule.Expr, node.Name));
+                break;
             default:
                 throw new ApprovalException(4222, "未知的办理人规则：" + node.AssigneeType);
         }
 
         return found.GroupBy(e => e.ID).Select(e => e.First()).ToList();
+    }
+
+    /// <summary>
+    /// 求值办理人表达式并解析出用户编号。作用域与表单联动一致（表单值 + applicant / initiator / instance），
+    /// 结果接受单个数字、数字数组或逗号分隔的编号串；表达式为空或求值失败返回空列表，由调用方按「没有可用审批人」4223 报错。
+    /// </summary>
+    /// <param name="inst">实例（读取表单值与发起人）。</param>
+    /// <param name="expr">表达式文本。</param>
+    /// <param name="nodeName">节点名称，仅用于给表达式错误定位。</param>
+    public static IList<Int32> ResolveExpressionAssignees(ApprovalInstance inst, String? expr, String? nodeName = null)
+    {
+        if ((expr ?? "").IsNullOrWhiteSpace()) return [];
+        var data = FormObject(inst);
+        return ResolveExpressionIds(expr, data.ToJsonString(), inst.UserId, inst.DepartmentId, nodeName);
+    }
+
+    /// <summary>
+    /// 按给定表单值求值办理人表达式（试算用，不读库）。作用域与 <see cref="ResolveExpressionAssignees"/> 相同，
+    /// 返回去重后的用户编号；表达式为空或求值失败返回空列表。
+    /// </summary>
+    /// <param name="expr">表达式文本。</param>
+    /// <param name="formJson">表单值 JSON。</param>
+    /// <param name="applicantUserId">模拟申请人编号。</param>
+    /// <param name="applicantDepartmentId">模拟申请人部门编号。</param>
+    /// <param name="nodeName">节点名称，仅用于错误定位。</param>
+    public static IList<Int32> ResolveExpressionIds(String? expr, String? formJson, Int32 applicantUserId, Int32 applicantDepartmentId, String? nodeName = null)
+    {
+        if ((expr ?? "").IsNullOrWhiteSpace()) return [];
+        JsonObject data;
+        try
+        {
+            data = JsonNode.Parse(formJson.IsNullOrEmpty() ? "{}" : formJson!) as JsonObject ?? new JsonObject();
+        }
+        catch
+        {
+            data = new JsonObject();
+        }
+
+        var scope = FormRuntime.BuildScope(data, new FormContext
+        {
+            ApplicantId = applicantUserId,
+            ApplicantDepartmentId = applicantDepartmentId,
+        });
+        var value = FormExpression.Eval(expr, scope, $"节点「{nodeName}」的办理人表达式", fillMissing: true);
+        return ParseUserIds(value);
+    }
+
+    /// <summary>把表达式结果转成用户编号列表：数字、数字数组、逗号分隔字符串都认。</summary>
+    private static List<Int32> ParseUserIds(JsonNode? value)
+    {
+        var ids = new List<Int32>();
+        if (value == null) return ids;
+        if (value is JsonArray array)
+        {
+            foreach (var item in array) ids.AddRange(ParseUserIds(item));
+            return ids.Distinct().ToList();
+        }
+
+        var id = OneId(value);
+        if (id > 0) ids.Add(id);
+        else if (value is JsonValue textValue && textValue.TryGetValue<String>(out var text) && !text.IsNullOrEmpty())
+        {
+            foreach (var part in text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (Int32.TryParse(part, out var parsed) && parsed > 0) ids.Add(parsed);
+            }
+        }
+
+        return ids.Distinct().ToList();
     }
 
     /// <summary>记下排他网关选中的出线。汇聚时用它忽略没走进去的分支，不另建令牌表。</summary>

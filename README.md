@@ -302,3 +302,23 @@ npm run dev
 - **表达式边界**：子表字段只支持外层 `visible` / `requiredWhen`，**不支持 `compute`**；子表列不进入表达式作用域。
 - **渲染**：`FormFieldInput`/`SubTableField` 按列定义渲染行内控件（只读态显示文本）；Vue 表单设计页与 MVC 表单设计页都已支持子表列配置。
 - **检索**：子表不参与关键字检索（`SearchableKeys` 只认顶层键）；行数据存 `ApprovalFormData.Data` JSON，不单独建表。
+
+## 流程条件表达式（第 29 轮）
+
+排他网关上两种条件写法**二选一**，办理人规则新增 `expression` 类型：
+
+```json
+// 出线条件：表达式写法（与 field/op/value/logic 互斥）
+{"key":"e2","from":"x","to":"a","priority":1,
+ "condition":{"expr":"days >= 3 && leaveType == 'personal' && applicant.departmentId > 0"}}
+
+// 办理人：表达式返回用户编号（单个、数组或逗号分隔）
+{"key":"a","type":"approve","name":"审批","mode":"any",
+ "assignee":{"type":"expression","expr":"days <= 1 ? approverId : [approverId, deputyId]"}}
+```
+
+- **表达式能力**：复用第 22 轮的 `FormExpression` 沙箱（Jint，2000 语句 / 200ms / Interop 关闭）。可引用表单字段与 `applicant` / `initiator` / `instance`；可用 `IF`、`AND`、`OR`、`NOT`、`SUM`、`MAX`、`MIN`、`ROUND`、`ABS`、`CEIL`、`FLOOR`、`LEN`、`CONCAT`、`LEFT`、`RIGHT`、`MID`、`TRIM`、`UPPER`、`LOWER`、`INCLUDES`、`EMPTY`、`COALESCE`、`NUM`、`STR`、`NOW`、`TODAY`、`DAYS`。禁 `eval`/`Function` 等绕过白名单的调用。
+- **缺失字段**：出线条件与办理人表达式求值时，缺失的字段按 `null` 参与，条件不成立走默认出线，不会把单据卡死（表单联动仍按第 22 轮约定对未定义名字报 4221）。
+- **校验**：保存草稿/发布时校验语法与白名单（4222）；设计页的 `ValidateDesign` 还会按绑定的表单 schema 核对表达式引用的字段是否存在，错误落到 `edge`/`node` 定位。
+- **办理人表达式边界**：纯表达式只返回用户编号，沙箱里不查库（不支持 `ROLE()`/`DEPT()` 之类）；要按角色/部门找人仍用结构化规则。
+- **设计器**：Vue 流程设计页连线条件可选「表达式」写法、节点办理人可选「表达式办理人」、试算弹窗可填模拟表单值；MVC bpmn-js 设计页属性面板同步支持。

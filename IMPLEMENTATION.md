@@ -734,3 +734,46 @@ README 与本文同步：现行权限位模型、13 张表/6 处双可见菜单�
 - 子表列不支持 user/department 之外的复杂类型、不支持文件/图片等未在 `FormSchema.Types` 的类型；最大 200 行（超限 4221）。
 - 子表外层显隐/必填表达式里引用顶层字段可用，但引用子表列会因列不在 `Keys` 中而报 4222（设计期提示按引用不存在处理）。
 - MVC 设计页的子表列编辑为原生 DOM 实现，仅支持基础编辑（列键/列名/类型/必填/下拉选项）；列级 placeholder/hint/maxLength/min/max 在 Vue 设计页与 schema 中支持、MVC 设计页未暴露输入框。
+
+## 第 29 轮：流程条件表达式（出线条件 + 办理人表达式）
+
+日期：2026-12-31。调研（`docs/research-2026-12-workflow-form-engines.md`）把「流程条件表达式 / 办理人动态表达式」列为与 Flowable `${approverList}` 对位的缺口，本轮复用第 22 轮的 Jint 沙箱补齐。需求确认（用户三问）：出线条件=结构化条件旁新增表达式二选一；办理人表达式=纯表达式返回用户编号（沙箱不查库）；范围=Vue 设计器 + MVC bpmn 设计器 + 试算。
+
+### 引擎（NewLife.Cube.Approval）
+
+1. `FlowCondition` 新增 `Expr`：与结构化条件（`field/var/op/value/logic/items`）二选一；`CheckCondition` 拒绝混填、校验语法与白名单（`FormExpression.Check(..., allowUnknownFields: true)`，字段存在性由宿主按表单 schema 另查）。
+2. `FlowGraph.ConditionMatch` 新增表达式分支：`FormRuntime.BuildScope` 构造作用域后 `FormExpression.Eval(..., fillMissing: true)`，`FormRuntime.Truthy` 判真；求值失败按不命中处理（走默认出线），不把单据卡死。
+3. `FlowGraph.CheckExpressionFields(schema)` 新增：按已发布表单的 key 集合核对表达式条件/表达式办理人引用的字段，返回 (scope, key, message) 清单；`ApprovalProcess.Publish` 在绑定表单版本后调用，未命中字段直接 4222 拒绝发布（设计页 `ValidateDesign` 复用同一方法）。
+4. `FlowAssignee` 新增 `Expr`，`Type` 白名单加 `expression`：`Validate`/`CollectErrors` 校验非表达式规则不得带 `expr`、表达式规则必须填表达式并过白名单；`Validation` 里表达式为空/语法错报 4222。
+4. `ApprovalInstance.ResolveAssignees` 新增 `case "expression"`：读表单值 + 发起人构造作用域求值，结果接受单个数字、数组、逗号分隔串（`ParseUserIds`），按编号取启用用户；新增公开 `ResolveExpressionAssignees(inst, expr, nodeName)` 与 `ResolveExpressionIds(expr, formJson, applicantUserId, applicantDepartmentId, nodeName)`（试算不读库）。解析不出用户由调用方按既有 4223 报错。
+5. `FormExpression.Check` 新增 `allowUnknownFields` 参数（流程定义校验用）：只查语法、函数白名单与禁用调用，不核对自由标识符是否在字段集合；新增 `FreeIdentifiers` 供宿主对照表单 schema 找未知字段。
+6. `FormExpression.Visit` 新增调用位置检查：`CallExpression` 的 callee 必须是白名单函数，`eval`/`Function`/`require`/`import`/`process`/`globalThis`/`window`/`document` 一律禁用（含成员访问链），堵住「自己声明同名函数绕过白名单」的路。
+7. `FormExpression.Eval` 新增可选参数 `fillMissing`（默认 false，第 22 轮「未知名字报 4221」的约定保持不变）：为 true 时把自由标识符里缺失的字段预置为 null，使 `with(scope)` 不抛 ReferenceError，缺失字段按不命中走默认出线。
+
+### Web（NewLife.Cube.Approval.Web）
+
+8. `ProcessController.ValidateDesign`：表达式条件/表达式办理人引用不存在的字段报 `edge`/`node` 定位错误（`FormExpression.FreeIdentifiers` 对照表单 schema）。
+9. `ProcessController.PreviewAssignees`：新增 `expression` 分支，按模拟表单值求值 `ResolveExpressionIds` 并解析用户，无编号或用户不存在给出可读警告（不抛异常）。
+10. `ProcessController.AssigneeLabel` 加 `expression` → 「表达式办理人」。
+
+### 前端（samples/web）
+
+11. `ProcessDesignView.vue`：连线条件新增「表达式」写法（`t-textarea`，`conditionPayload` 输出 `{expr}`）；节点办理人下拉新增「表达式办理人」与表达式输入；`loadGraph`/`payload`/`blankAssignee` 全链路处理 `expr`；试算弹窗新增「表单值」JSON 输入（并入手动值，再由辅导员/联系人编号覆盖）；`flowChart.ts` 的 `conditionCaption`/`edgeCaption` 增加表达式分支（超 24 字符截断）。
+12. `flowChart.ts` 的 `ConditionNode`/`EdgeLike` 增加 `expr` 字段，图例支持表达式条件。
+
+### MVC 设计页（NewLife.Cube.Approval.Mvc）
+
+13. `approval-bpmn-core.js`：`normalizeAssignee` 保留 `expr`；`conditionCaption` 增加表达式分支。
+14. `approval-bpmn-ui.js`：连线条件写法下拉加「表达式」并渲染 textarea，`readCondition`/`buildPayload`/`logicSel` 切换支持 `expr`；办理人规则加「表达式办理人」及表达式 textarea；切换规则时清理不相关的 `expr`。
+
+### 测试与验证
+
+- 新增 `Approval.Tests/Round29Tests.cs` 7 个用例（含发布前校验）：`Choose_evaluates_expression_conditions_and_falls_back_to_default`、`FlowGraph_validates_expression_conditions`、`Expression_assignee_resolves_users_from_form`、`FlowGraph_validates_expression_assignee`、`Validate_design_reports_unknown_fields_in_expressions`、`Preview_assignees_evaluates_expression_assignee`、`Publish_rejects_expression_referencing_unknown_field`。
+- 全量 `dotnet test` **130/130 通过**（123 存量 + 7 新增）；`samples/web` 的 `vue-tsc --noEmit` 与 `vite build --mode release` 通过；bpmn 核心 `toBpmnXml`/`fromElements` 的表达式条件与表达式办理人往返用 Node 冒烟验证。
+
+### 边界与未做
+
+- 表达式办理人只返回用户编号，不支持 `ROLE()`/`DEPT_MANAGER()` 之类查库函数（按用户确认的「纯表达式」边界）；需要按角色取人仍用结构化规则。
+- 表达式条件在 `CheckCondition` 阶段不校验字段是否存在（流程定义不随图带表单 schema）；由 `ValidateDesign` 与发布前校验按表单 schema 核对，未命中字段报 4222 或落到校验清单。
+- 表达式求值失败（运行期）不抛错，按不命中处理走默认出线；设计期语法错误在保存草稿/发布时即被 4222 拒绝。
+- MVC 设计页的 `playground`/试算未加表单值 JSON 输入（Vue 设计页已加，MVC 原本就没有试算面板）。

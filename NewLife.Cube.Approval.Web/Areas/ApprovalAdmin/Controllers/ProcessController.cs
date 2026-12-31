@@ -149,6 +149,9 @@ public class ProcessController : ApprovalAdminEntityController<ApprovalProcess>
                     foreach (var field in fields.Where(f => !known.Contains(f)))
                         errors.Add(("edge", edge.Key, "条件引用的表单字段不存在：" + field));
                 }
+
+                // 第 29 轮：表达式条件与表达式办理人引用的字段核对（与发布前校验共用 FlowGraph.CheckExpressionFields）
+                errors.AddRange(graph.CheckExpressionFields(schema));
             }
 
             return Json(0, "ok", new
@@ -220,6 +223,25 @@ public class ProcessController : ApprovalAdminEntityController<ApprovalProcess>
                     if (userIds.Count == 0) { list.Add(Make(node, [], $"表单字段 {rule.Field} 没有可用的联系人值")); continue; }
                     var found = userIds.Select(id => XCode.Membership.User.FindByID(id)).Where(user => user != null && user.Enable).ToList();
                     list.Add(Make(node, found, found.Count == 0 ? $"表单字段 {rule.Field} 指向的用户不存在或已停用" : null));
+                    continue;
+                }
+
+                // 第 29 轮：表达式办理人按模拟表单值求值并解析用户（不查库失败也不抛，按警告回显），
+                // 便于设计期直接验证「金额大走对应审批人」这类动态规则
+                if (rule.Type == "expression")
+                {
+                    try
+                    {
+                        var ids = ApprovalInstance.ResolveExpressionIds(rule.Expr, input?.FormData, applicant.ID, applicant.DepartmentID, node.Name);
+                        var found = ids.Select(id => XCode.Membership.User.FindByID(id)).Where(user => user != null && user.Enable).ToList();
+                        list.Add(Make(node, found, found.Count == 0
+                            ? (ids.Count == 0 ? $"办理人表达式 {rule.Expr} 没有解析出用户编号" : $"表达式解析出的用户 {String.Join(",", ids)} 不存在或已停用")
+                            : null));
+                    }
+                    catch (ApprovalException ex)
+                    {
+                        list.Add(Make(node, [], ex.Message));
+                    }
                     continue;
                 }
 
@@ -369,6 +391,7 @@ public class ProcessController : ApprovalAdminEntityController<ApprovalProcess>
             "starterPick" => "发起人自选",
             "formContact" => "表单内联系人",
             "roleDept" => "角色与部门交集",
+            "expression" => "表达式办理人",
             "subjectCounselor" => "该生辅导员",
             "" => "",
             _ => kind,

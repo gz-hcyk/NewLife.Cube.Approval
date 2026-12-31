@@ -75,6 +75,7 @@
             if (out.departmentId < 0) out.departmentId = 0;
             if (Array.isArray(src.departmentIds) && src.departmentIds.length) out.departmentIds = toIntList(src.departmentIds);
             if (src.field) out.field = String(src.field);
+            if (src.expr && String(src.expr).trim()) out.expr = String(src.expr).trim();
         }
         return out;
     }
@@ -108,6 +109,10 @@
 
     function conditionCaption(condition) {
         if (!condition) return '';
+        if (condition.expr && String(condition.expr).trim()) {
+            var exprText = String(condition.expr).trim().replace(/\s+/g, ' ');
+            return exprText.length > 24 ? exprText.slice(0, 23) + '…' : exprText;
+        }
         var logic = String(condition.logic || '').trim().toLowerCase();
         if (logic === 'and' || logic === 'or') {
             var parts = (condition.items || []).map(conditionCaption).filter(Boolean);

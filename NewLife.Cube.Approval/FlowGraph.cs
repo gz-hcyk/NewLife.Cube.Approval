@@ -89,8 +89,17 @@ public sealed class FlowGraph
             if (node.Type is "approve" or "cc")
             {
                 var kind = node.Assignee?.Type?.Trim() ?? "";
-                if (kind is not ("user" or "role" or "deptManager" or "subjectCounselor" or "applicant" or "initiator" or "deptMember" or "starterPick" or "formContact" or "roleDept"))
+                if (kind is not ("user" or "role" or "deptManager" or "subjectCounselor" or "applicant" or "initiator" or "deptMember" or "starterPick" or "formContact" or "roleDept" or "expression"))
                     Add("node", node.Key, "节点办理人规则不合法：" + kind);
+                if (kind == "expression" && (node.Assignee?.Expr ?? "").IsNullOrWhiteSpace())
+                    Add("node", node.Key, "表达式办理人必须填写表达式");
+                if (kind != "expression" && !(node.Assignee?.Expr ?? "").IsNullOrWhiteSpace())
+                    Add("node", node.Key, "只有表达式办理人可以配置表达式");
+                if (kind == "expression" && !(node.Assignee?.Expr ?? "").IsNullOrWhiteSpace())
+                {
+                    try { FormExpression.Check(node.Assignee!.Expr, null, "办理人表达式", allowUnknownFields: true); }
+                    catch (ApprovalException ex) { Add("node", node.Key, ex.Message); }
+                }
                 if (kind == "user" && (node.Assignee?.UserIds.Count(id => id > 0) ?? 0) == 0)
                     Add("node", node.Key, "指定成员必须选择至少一名用户");
                 if (kind == "role" && (node.Assignee?.RoleIds.Count(id => id > 0) ?? 0) == 0)
@@ -188,6 +197,47 @@ public sealed class FlowGraph
         return errors;
     }
 
+    /// <summary>
+    /// 核对表达式条件与表达式办理人引用的表单字段是否存在。流程定义校验时不带表单 schema，
+    /// 所以字段存在性放在这里由宿主（发布前、设计页校验）拿已发布表单的 key 集合核对。
+    /// 返回 (scope, key, message) 清单：表达式条件落到 edge，表达式办理人落到 node。
+    /// </summary>
+    /// <param name="schema">表单结构 JSON；为空时不核对。</param>
+    public List<(String Scope, String Key, String Message)> CheckExpressionFields(String? schema)
+    {
+        var errors = new List<(String, String, String)>();
+        if (schema.IsNullOrEmpty()) return errors;
+        var known = FormSchema.Keys(schema);
+
+        foreach (var edge in Edges.Where(e => e.Condition != null))
+        {
+            var exprs = new List<String>();
+            CollectExpressions(edge.Condition!, exprs);
+            foreach (var expr in exprs)
+            {
+                foreach (var name in FormExpression.FreeIdentifiers(expr).Where(f => !known.Contains(f)))
+                    errors.Add(("edge", edge.Key, "条件表达式引用的字段不存在：" + name));
+            }
+        }
+
+        foreach (var node in Nodes.Where(e => e.Type is "approve" or "cc" && e.Assignee?.Type == "expression"))
+        {
+            var expr = node.Assignee?.Expr;
+            if ((expr ?? "").IsNullOrWhiteSpace()) continue;
+            foreach (var name in FormExpression.FreeIdentifiers(expr).Where(f => !known.Contains(f)))
+                errors.Add(("node", node.Key, "办理人表达式引用的字段不存在：" + name));
+        }
+
+        return errors;
+    }
+
+    /// <summary>递归收集条件树里的表达式文本（组合条件的子项也算）。</summary>
+    private static void CollectExpressions(FlowCondition condition, List<String> exprs)
+    {
+        if (!(condition.Expr ?? "").IsNullOrWhiteSpace()) exprs.Add(condition.Expr!);
+        foreach (var item in condition.Items ?? []) CollectExpressions(item, exprs);
+    }
+
     /// <summary>校验并返回节点键集合（校验通过时为全量节点键）。</summary>
     public Boolean TryValidate(out List<(String Scope, String Key, String Message)> errors)
     {
@@ -211,8 +261,18 @@ public sealed class FlowGraph
             if (node.Type is "approve" or "cc")
             {
                 var kind = node.Assignee?.Type?.Trim() ?? "";
-                if (kind is not ("user" or "role" or "deptManager" or "subjectCounselor" or "applicant" or "initiator" or "deptMember" or "starterPick" or "formContact" or "roleDept"))
+                if (kind is not ("user" or "role" or "deptManager" or "subjectCounselor" or "applicant" or "initiator" or "deptMember" or "starterPick" or "formContact" or "roleDept" or "expression"))
                     throw new ApprovalException(4222, "节点办理人规则不合法：" + node.Key);
+                if (kind == "expression")
+                {
+                    if ((node.Assignee?.Expr ?? "").IsNullOrWhiteSpace())
+                        throw new ApprovalException(4222, "表达式办理人必须填写表达式：" + node.Key);
+                    FormExpression.Check(node.Assignee!.Expr, null, "办理人表达式", allowUnknownFields: true);
+                }
+                else if (!(node.Assignee?.Expr ?? "").IsNullOrWhiteSpace())
+                {
+                    throw new ApprovalException(4222, "只有表达式办理人可以配置表达式：" + node.Key);
+                }
                 if (kind == "deptMember" && (node.Assignee?.Departments().Count ?? 0) == 0)
                     throw new ApprovalException(4222, "指定部门成员必须选择部门：" + node.Key);
                 if (kind == "formContact" && node.Assignee?.Field.IsNullOrEmpty() != false)
@@ -308,6 +368,17 @@ public sealed class FlowGraph
     private static void CheckCondition(FlowCondition condition, String edgeKey, Int32 depth = 0)
     {
         if (depth > 5) throw new ApprovalException(4222, "条件嵌套过深：" + edgeKey);
+
+        // 第 29 轮：表达式条件与结构化条件二选一。表达式叶子不能再写 field/var/op/logic/items
+        if (!(condition.Expr ?? "").IsNullOrWhiteSpace())
+        {
+            if (!condition.Field.IsNullOrEmpty() || !condition.Var.IsNullOrEmpty() || !condition.Op.IsNullOrEmpty()
+                || condition.Value != null || !condition.Logic.IsNullOrEmpty() || condition.Items is { Count: > 0 })
+                throw new ApprovalException(4222, "表达式条件不能与结构化条件混用：" + edgeKey);
+            FormExpression.Check(condition.Expr, null, "出线条件表达式", allowUnknownFields: true);
+            condition.Expr = condition.Expr!.Trim();
+            return;
+        }
 
         var logic = (condition.Logic ?? "").Trim().ToLowerInvariant();
         if (logic.Length > 0)
@@ -456,6 +527,26 @@ public sealed class FlowGraph
 
     private static Boolean ConditionMatch(FlowCondition condition, String? formJson, Int32 applicantUserId, Int32 applicantDepartmentId)
     {
+        // 第 29 轮：表达式条件在 Jint 沙箱里求值，作用域与表单联动一致（表单字段 + applicant / initiator / instance）
+        if (!(condition.Expr ?? "").IsNullOrWhiteSpace())
+        {
+            try
+            {
+                var data = JsonNode.Parse(formJson.IsNullOrEmpty() ? "{}" : formJson!) as JsonObject ?? new JsonObject();
+                var scope = FormRuntime.BuildScope(data, new FormContext
+                {
+                    ApplicantId = applicantUserId,
+                    ApplicantDepartmentId = applicantDepartmentId,
+                });
+                return FormRuntime.Truthy(FormExpression.Eval(condition.Expr, scope, "出线条件表达式", fillMissing: true));
+            }
+            catch
+            {
+                // 表达式求值失败不把单据卡死：按不命中处理，由默认出线兜底
+                return false;
+            }
+        }
+
         if (!condition.Logic.IsNullOrEmpty())
         {
             // 空 items 的 and 在 All() 下会恒为 true，等于无条件命中，必须按假处理
@@ -631,6 +722,13 @@ public sealed class FlowAssignee
     /// <summary>表单内联系人读取的字段名。值是用户编号或编号数组。该生辅导员不走这个字段，仍读实例上的辅导员。</summary>
     public String? Field { get; set; }
 
+    /// <summary>
+    /// 表达式办理人（第 29 轮）。<see cref="Type"/> 为 <c>expression</c> 时生效：
+    /// 表达式返回用户编号（单个、数组、逗号分隔字符串均可），运行期按编号取启用用户。
+    /// 只能读表单字段、applicant / initiator，沙箱里不查库（不能写 ROLE()/DEPT() 之类函数）。
+    /// </summary>
+    public String? Expr { get; set; }
+
     /// <summary>这条规则点名的部门。</summary>
     public List<Int32> Departments()
     {
@@ -686,6 +784,12 @@ public sealed class FlowCondition
 
     /// <summary>组合条件的子项。</summary>
     public List<FlowCondition>? Items { get; set; }
+
+    /// <summary>
+    /// 表达式条件（第 29 轮）。与结构化条件（field/var/op/value/logic）二选一；
+    /// 表达式为真即命中。由引用表单字段与内置对象在 Jint 沙箱里求值，不查库、不做 IO。
+    /// </summary>
+    public String? Expr { get; set; }
 }
 
 /// <summary>表单结构校验：字段键唯一、类型合法、选项与默认值自洽。</summary>
